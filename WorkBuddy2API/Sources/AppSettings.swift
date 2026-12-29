@@ -1,16 +1,21 @@
 // SPDX-FileCopyrightText: 2026 xpeb
 // SPDX-License-Identifier: MIT
 //
-// 本地设置：服务器地址、管理员密钥（Keychain）、是否启用后台音频保活。
+// 本地设置：面板地址、监听地址、管理员密钥（Keychain）、是否启用后台音频保活。
 
 import Foundation
 import Security
 
 @MainActor
 final class AppSettings: ObservableObject {
-    /// 服务器地址，例如 http://192.168.1.10:7863（不带 /panel）
+    /// 面板地址（默认指向内置网关 http://127.0.0.1:7863，不带 /panel）
     @Published var serverURL: String {
         didSet { UserDefaults.standard.set(serverURL, forKey: Keys.serverURL) }
+    }
+
+    /// 内置网关监听地址（默认 127.0.0.1:7863；给局域网里其他设备用时改成 0.0.0.0:7863）
+    @Published var listenAddr: String {
+        didSet { UserDefaults.standard.set(listenAddr, forKey: Keys.listenAddr) }
     }
 
     /// 管理员密钥（config.json 里的 api_key），只存 Keychain
@@ -42,18 +47,22 @@ final class AppSettings: ObservableObject {
 
     /// 内置默认面板地址
     static let defaultServerURL = "http://127.0.0.1:7863"
+    /// 内置默认监听地址
+    static let defaultListenAddr = "127.0.0.1:7863"
 
     private enum Keys {
         static let serverURL = "wb2api.serverURL"
+        static let listenAddr = "wb2api.listenAddr"
         static let keepAlive = "wb2api.keepAlive"
         static let apiKeyAccount = "wb2api.apiKey"
     }
 
     init() {
         let defaults = UserDefaults.standard
-        // 默认直连本机网关（workbuddy2api-panel 默认监听 :7863），开箱即用；
-        // 面板不在本机时可在设置页修改，修改结果写回 UserDefaults。
+        // 默认直连本机网关（workbuddy2api 默认监听 :7863），开箱即用；
+        // 面板或监听地址需要改时在设置页修改，结果写回 UserDefaults。
         serverURL = defaults.string(forKey: Keys.serverURL) ?? AppSettings.defaultServerURL
+        listenAddr = defaults.string(forKey: Keys.listenAddr) ?? AppSettings.defaultListenAddr
         keepAliveEnabled = defaults.object(forKey: Keys.keepAlive) as? Bool ?? true
         apiKey = Keychain.get(account: Keys.apiKeyAccount) ?? ""
     }

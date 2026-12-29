@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 xpeb
 // SPDX-License-Identifier: MIT
 //
-// 根视图：App 启动时在进程内启动 Go 网关（127.0.0.1:7863），
-// 然后显示承载面板的 WebView + 顶部工具条 + 设置弹层。
+// 根视图：App 启动时在后台线程启动内嵌 Go 网关（127.0.0.1:7863），就绪后刷新 WebView，
+// 顶部工具条显示网关/保活状态。
 
 import SwiftUI
 
@@ -31,7 +31,7 @@ struct RootView: View {
         }
         .onAppear {
             if settings.keepAliveEnabled { keepAlive.start() }
-            startGatewayAndReload()
+            ensureGateway()
         }
         .onChange(of: settings.keepAliveEnabled) { _, enabled in
             if enabled { keepAlive.start() } else { keepAlive.stop() }
@@ -39,33 +39,40 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             if settings.keepAliveEnabled { keepAlive.resumeIfNeeded() }
             gateway.refreshStatus()
-            if !gateway.running {
-                startGatewayAndReload()
-            }
+            if !gateway.running { ensureGateway() }
         }
     }
 
-    /// 启动内嵌网关；成功后把面板密钥写进 App 设置并刷新 WebView。
-    private func startGatewayAndReload() {
+    /// 确保网关在跑；起来之后把网关生成的 api_key 填进设置并重载面板。
+    private func ensureGateway() {
+        gateway.refreshStatus()
         if gateway.running {
             adoptGatewayKey()
             return
         }
-        if let err = gateway.start() {
-            // 启动失败（端口被占等）不影响已配置的远程面板地址
-            NSLog("wb2api gateway start failed: \(err)")
-            return
+        gateway.start(listen: settings.listenAddr) { err in
+            if let err, !err.isEmpty {
+                NSLog("wb2api gateway start failed: \(err)")
+                return
+            }
+            adoptGatewayKey()
+            reloadToken += 1
         }
-        adoptGatewayKey()
+    }
+
+    /// 内置网关的 api_key 是 config.json 里的那一把：面板必须与它一致，否则 /panel/api 全 401。
+    /// 只有面板地址指向内置网关（本机回环）时才自动对齐；连别的网关时保留用户手填的 key。
+    private func adoptGatewayKey() {
+        guard isUsingEmbeddedGateway else { return }
+        guard !gateway.apiKey.isEmpty, settings.apiKey != gateway.apiKey else { return }
+        settings.apiKey = gateway.apiKey
         reloadToken += 1
     }
 
-    /// 网关首次启动会生成 config.json 与随机 api_key；设置页未填密钥时自动采用它。
-    private func adoptGatewayKey() {
-        if settings.apiKey.isEmpty, !gateway.apiKey.isEmpty {
-            settings.apiKey = gateway.apiKey
-            reloadToken += 1
-        }
+    /// 面板地址是否指向本机内置网关（localhost / 127.0.0.1）。
+    private var isUsingEmbeddedGateway: Bool {
+        guard let host = settings.baseURL?.host?.lowercased() else { return false }
+        return host == "127.0.0.1" || host == "localhost"
     }
 
     private func panelScreen(_ url: URL) -> some View {
@@ -74,10 +81,16 @@ struct RootView: View {
                 Text("WorkBuddy2API")
                     .font(.headline)
                 Spacer()
-                Label(gateway.running ? "网关运行中" : "网关未运行",
-                      systemImage: gateway.running ? "bolt.fill" : "bolt.slash")
-                    .font(.caption2)
-                    .foregroundStyle(gateway.running ? .green : .orange)
+                if gateway.starting {
+                    Label("启动中", systemImage: "bolt.badge.clock")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Label(gateway.running ? "网关运行中" : "网关未运行",
+                          systemImage: gateway.running ? "bolt.fill" : "bolt.slash")
+                        .font(.caption2)
+                        .foregroundStyle(gateway.running ? .green : .orange)
+                }
                 if keepAlive.running {
                     Label("保活", systemImage: "waveform")
                         .font(.caption2)

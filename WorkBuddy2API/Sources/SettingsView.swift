@@ -12,8 +12,10 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var server = ""
+    @State private var listen = ""
     @State private var key = ""
     @State private var showKey = false
+    @State private var restarting = false
 
     var body: some View {
         NavigationStack {
@@ -22,8 +24,8 @@ struct SettingsView: View {
                     HStack {
                         Text("状态")
                         Spacer()
-                        Text(gateway.running ? "运行中" : "未运行")
-                            .foregroundStyle(gateway.running ? .green : .orange)
+                        Text(gatewayStateText)
+                            .foregroundStyle(gatewayStateColor)
                     }
                     if !gateway.addr.isEmpty {
                         LabeledContent("监听地址", value: gateway.addr)
@@ -32,10 +34,10 @@ struct SettingsView: View {
                         LabeledContent("内核版本", value: gateway.version)
                     }
                     LabeledContent("数据目录", value: "Documents/WB2API")
-                    Button("重启网关") {
-                        gateway.stop()
-                        _ = gateway.start()
+                    Button(restarting ? "重启中…" : "重启网关") {
+                        restart()
                     }
+                    .disabled(restarting)
                     if !gateway.lastError.isEmpty {
                         Text(gateway.lastError).font(.caption).foregroundStyle(.red)
                     }
@@ -46,6 +48,20 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    TextField("127.0.0.1:7863", text: $listen)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Toggle("允许局域网访问（0.0.0.0:7863）", isOn: Binding(
+                        get: { listen.hasPrefix("0.0.0.0") },
+                        set: { on in listen = on ? "0.0.0.0:7863" : "127.0.0.1:7863" }
+                    ))
+                } header: {
+                    Text("内置网关监听地址")
+                } footer: {
+                    Text("默认只监听本机回环 127.0.0.1:7863（只有手机自己能用）。改成 0.0.0.0:7863 后，同一局域网里其它设备也能访问；注意网关鉴权全靠 api_key。改完点「重启网关」生效。")
+                }
+
+                Section {
                     TextField("http://127.0.0.1:7863", text: $server)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -53,7 +69,7 @@ struct SettingsView: View {
                 } header: {
                     Text("面板地址")
                 } footer: {
-                    Text("默认 http://127.0.0.1:7863（内置网关），不带 /panel；也可改成局域网里另一台设备的面板。保存后自动重新加载。")
+                    Text("默认 http://127.0.0.1:7863（内置网关），不带 /panel。只在内嵌网关以外的场景（例如连另一台设备的 workbuddy2api）才需要改。")
                 }
 
                 Section {
@@ -74,16 +90,17 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.borderless)
                     }
-                    Button("从网关读取当前 api_key") {
+                    Button("用网关的 api_key 覆盖") {
                         gateway.refreshStatus()
                         if !gateway.apiKey.isEmpty {
                             key = gateway.apiKey
+                            settings.apiKey = gateway.apiKey
                         }
                     }
                 } header: {
                     Text("管理员密钥")
                 } footer: {
-                    Text("只保存在本机 Keychain，不写日志、不同步。内置网关首次启动会生成 config.json 与随机 api_key，可点上方按钮自动填入。")
+                    Text("面板前端用这个 key 调 /panel/api。内置网关启动时从 config.json 读 api_key，面板必须与它一致；不一致时面板会弹「需要访问密钥」。密钥存本机 Keychain。")
                 }
 
                 Section {
@@ -125,16 +142,52 @@ struct SettingsView: View {
             }
             .onAppear {
                 server = settings.serverURL
+                listen = settings.listenAddr
                 key = settings.apiKey
                 gateway.refreshStatus()
             }
         }
     }
 
+    private var gatewayStateText: String {
+        if gateway.starting { return "启动中…" }
+        return gateway.running ? "运行中" : "未运行"
+    }
+
+    private var gatewayStateColor: Color {
+        if gateway.starting { return .secondary }
+        return gateway.running ? .green : .orange
+    }
+
+    /// 先停后启（都在后台线程），完成后刷新状态并同步网关的 api_key。
+    private func restart() {
+        restarting = true
+        gateway.stop {
+            gateway.start(listen: settings.listenAddr) { _ in
+                restarting = false
+                if !gateway.apiKey.isEmpty {
+                    key = gateway.apiKey
+                    settings.apiKey = gateway.apiKey
+                }
+            }
+        }
+    }
+
     private func save() {
+        let newListen = listen.trimmingCharacters(in: .whitespacesAndNewlines)
+        let listenChanged = !newListen.isEmpty && newListen != settings.listenAddr
         settings.serverURL = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.listenAddr = newListen.isEmpty ? AppSettings.defaultListenAddr : newListen
         settings.apiKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         dismiss()
+        // 监听地址变了要重启网关才生效；用单例而不是 self（sheet 关闭后本视图可能已销毁）
+        if listenChanged {
+            let gw = GatewayController.shared
+            let addr = settings.listenAddr
+            gw.stop {
+                gw.start(listen: addr) { _ in }
+            }
+        }
     }
 
     private var appVersion: String {

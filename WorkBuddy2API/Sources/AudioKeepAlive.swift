@@ -49,6 +49,7 @@ final class AudioKeepAlive: NSObject, ObservableObject {
                 guard let self else { return }
                 let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
                     .flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
+                // 中断开始（来电等）时系统会暂停音频，无需动作；结束后尝试恢复
                 if type == .ended {
                     Task { @MainActor in self.resumeIfNeeded() }
                 }

@@ -43,6 +43,9 @@ var (
 	iosStarted time.Time
 	iosErr     string
 	iosLogFile *os.File
+	// iosStopping 停机进行中：此时 iosCancel 已调用但运行协程还没退出，
+	// 用来挡住并发 WbStart（否则会误报「已在运行」后又把状态清掉）。
+	iosStopping bool
 )
 
 // WbStart 启动网关。
@@ -96,6 +99,9 @@ func WbFree(p unsafe.Pointer) {
 func iosStart(dataDir, listen, apiKey string) error {
 	iosMu.Lock()
 	defer iosMu.Unlock()
+	if iosStopping {
+		return fmt.Errorf("网关正在停止，请稍后再启动")
+	}
 	if iosCancel != nil {
 		return fmt.Errorf("网关已在运行：%s", iosAddr)
 	}
@@ -143,6 +149,8 @@ func iosStart(dataDir, listen, apiKey string) error {
 	}
 	// 沙盒内一键更新不可用（没有可 exec 的新可执行文件），关掉更新检查以免面板提示。
 	cfg.Panel.UpdateCheck = false
+	// 把解析后的沙盒绝对路径与监听地址写回 config.json：面板「配置」页与下次启动看到的是同一份。
+	persistSandboxConfig(cfgPath, dataDir, listen)
 
 	debuglog.Set(cfg.Debug)
 
@@ -157,6 +165,7 @@ func iosStart(dataDir, listen, apiKey string) error {
 	iosAPIKey = cfg.APIKey
 	iosStarted = time.Now()
 	iosErr = ""
+	iosStopping = false
 	ctx, cancel := context.WithCancel(context.Background())
 	iosCancel = cancel
 	done := make(chan struct{})
@@ -178,10 +187,12 @@ func iosStart(dataDir, listen, apiKey string) error {
 func iosStop() error {
 	iosMu.Lock()
 	cancel, done := iosCancel, iosDone
-	iosMu.Unlock()
 	if cancel == nil {
+		iosMu.Unlock()
 		return nil
 	}
+	iosStopping = true
+	iosMu.Unlock()
 	cancel()
 	select {
 	case <-done:
@@ -191,8 +202,28 @@ func iosStop() error {
 	iosCancel = nil
 	iosDone = nil
 	iosAddr = ""
+	iosStopping = false
 	iosMu.Unlock()
 	return nil
+}
+
+// persistSandboxConfig 把沙盒绝对路径与监听地址回写到 config.json（只改这几个键，其余原样保留）。
+// 失败静默忽略：内存里的 cfg 已经生效，下次启动会再写一次。
+func persistSandboxConfig(cfgPath, dataDir, listen string) {
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return
+	}
+	m["auth_dir"] = filepath.Join(dataDir, "auths")
+	m["state_file"] = filepath.Join(dataDir, "data", "state.json")
+	m["listen"] = listen
+	if out, err := json.MarshalIndent(m, "", "  "); err == nil {
+		_ = os.WriteFile(cfgPath, out, 0o600)
+	}
 }
 
 // iosStatusJSON 状态快照：Swift 侧解码用。
@@ -200,7 +231,8 @@ func iosStatusJSON() string {
 	iosMu.Lock()
 	defer iosMu.Unlock()
 	st := map[string]any{
-		"running":  iosCancel != nil,
+		"running":  iosCancel != nil && !iosStopping,
+		"stopping": iosStopping,
 		"addr":     iosAddr,
 		"data_dir": iosDataDir,
 		"api_key":  iosAPIKey,
