@@ -18,86 +18,80 @@ struct GatewayStatus: Decodable {
     var uptime: Int = 0
 
     enum CodingKeys: String, CodingKey {
-        case running, addr, apiKey, error, version, uptime
+        case running, addr, error, version, uptime
         case dataDir = "data_dir"
+        case apiKey = "api_key"
     }
 }
 
+/// 网关控制器（进程内单实例，Go 侧同样是单实例）。
 final class GatewayController: ObservableObject {
     static let shared = GatewayController()
 
-    /// 是否运行中（面板加载的判定）
+    /// 是否运行中
     @Published private(set) var running = false
     @Published private(set) var addr = ""
     @Published private(set) var version = ""
-
-    /// 启动网关（幂等）。返回 nil 表示成功，否则为错误信息。
-    func start() -> String? {
-        if running { return nil }
-        let dir = dataDir.path
-        let err = withCString(dir) { d in
-            withCString("127.0.0.1:7863") { a in
-                withCString("") { k in
-                    wbStart(d, a, k)
-                }
-            }
-        }
-        if let err, !err.isEmpty {
-            return err
-        }
-        refreshStatus()
-        return nil
-    }
-
-    func stop() {
-        _ = wbStop()
-        refreshStatus()
-    }
-
-    /// 刷新状态（从 Go 侧读取 JSON 快照）。
-    func refreshStatus() {
-        guard let jsonPtr = wbStatus() else { return }
-        let json = String(cString: jsonPtr)
-        defer { free(UnsafeMutableRawPointer(UnsafeMutablePointer(mutating: jsonPtr))) }
-        guard let data = json.data(using: .utf8),
-              let st = try? JSONDecoder().decode(GatewayStatus.self, from: data) else { return }
-        running = st.running
-        addr = st.addr
-        version = st.version
-    }
+    @Published private(set) var apiKey = ""
+    @Published private(set) var lastError = ""
 
     /// 数据目录：Documents/WB2API（App 沙盒内，配置/账号/状态都在这里）
     var dataDir: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("WB2API", isDirectory: true)
     }
-}
 
-// MARK: - C 桥接辅助（libwb2api.h 由 Go 构建产物提供）
+    /// 启动网关（幂等）。返回 nil 表示成功，否则为错误信息。
+    @discardableResult
+    func start() -> String? {
+        if running { return nil }
+        let dir = dataDir.path
+        let err: String? = dir.withCString { d in
+            "127.0.0.1:7863".withCString { a in
+                "".withCString { k in
+                    startGateway(d, a, k)
+                }
+            }
+        }
+        if let err, !err.isEmpty {
+            lastError = err
+            return err
+        }
+        lastError = ""
+        refreshStatus()
+        return nil
+    }
 
-/// Go 侧函数签名：返回 C 字符串（失败时非空，需释放）或 NULL。
-private func withCString<T>(_ s: String, _ body: (UnsafePointer<CChar>) -> T) -> T {
-    s.withCString { body($0) }
-}
+    func stop() {
+        if let p = WbStop() {
+            WbFree(UnsafeMutableRawPointer(p))
+        }
+        refreshStatus()
+    }
 
-private func wbStart(_ dataDir: UnsafePointer<CChar>,
-                     _ listen: UnsafePointer<CChar>,
-                     _ apiKey: UnsafePointer<CChar>) -> String? {
-    guard let p = WbStart(UnsafeMutablePointer(mutating: dataDir),
-                          UnsafeMutablePointer(mutating: listen),
-                          UnsafeMutablePointer(mutating: apiKey)) else { return nil }
-    let msg = String(cString: p)
-    WbFree(UnsafeMutableRawPointer(p))
-    return msg
-}
+    /// 刷新状态（从 Go 侧读取 JSON 快照）。
+    func refreshStatus() {
+        guard let p = WbStatus() else { return }
+        let json = String(cString: p)
+        WbFree(UnsafeMutableRawPointer(p))
+        guard let data = json.data(using: .utf8),
+              let st = try? JSONDecoder().decode(GatewayStatus.self, from: data) else { return }
+        running = st.running
+        addr = st.addr
+        version = st.version
+        apiKey = st.apiKey
+        if !st.error.isEmpty { lastError = st.error }
+    }
 
-private func wbStop() -> String? {
-    guard let p = WbStop() else { return nil }
-    let msg = String(cString: p)
-    WbFree(UnsafeMutableRawPointer(p))
-    return msg
-}
-
-private func wbStatus() -> UnsafePointer<CChar>? {
-    WbStatus()
+    /// 调用 Go 侧 WbStart；返回 nil 表示成功，否则为错误信息。
+    private func startGateway(_ dataDir: UnsafePointer<CChar>,
+                              _ listen: UnsafePointer<CChar>,
+                              _ apiKey: UnsafePointer<CChar>) -> String? {
+        guard let p = WbStart(UnsafeMutablePointer(mutating: dataDir),
+                              UnsafeMutablePointer(mutating: listen),
+                              UnsafeMutablePointer(mutating: apiKey)) else { return nil }
+        let msg = String(cString: p)
+        WbFree(UnsafeMutableRawPointer(p))
+        return msg
+    }
 }

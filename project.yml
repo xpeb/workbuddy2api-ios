@@ -11,7 +11,7 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     SWIFT_STRICT_CONCURRENCY: minimal
-    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
     DEVELOPMENT_TEAM: ""
 
 targets:
@@ -39,6 +39,22 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
+        # Go 网关静态库（libwb2api.a）由 CI 构建时用 `go build -buildmode=c-archive` 生成
+        SWIFT_OBJC_BRIDGING_HEADER: WorkBuddy2API/GoLib/wb2api_bridge.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/WorkBuddy2API/GoLib"
+        LIBRARY_SEARCH_PATHS:
+          - "$(SRCROOT)/WorkBuddy2API/GoLib"
+        OTHER_LDFLAGS:
+          - "-lwb2api"
+          - "-lresolv"
+          - "-lpthread"
+          - "-framework"
+          - CoreFoundation
+          - "-framework"
+          - Security
+          - "-framework"
+          - Foundation
     info:
       path: WorkBuddy2API/Info.plist
       properties:
