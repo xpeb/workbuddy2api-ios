@@ -104,11 +104,5 @@ struct PanelWebView: UIViewRepresentable {
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
 
-        // MARK: - 导航失败提示
-
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            // 离线时面板 JS 里 fetch 失败会显示自己的错误，这里只记录，避免刷弹窗
-            NSLog("wb2api webview load failed: \(error.localizedDescription)")
-        }
     }
 }

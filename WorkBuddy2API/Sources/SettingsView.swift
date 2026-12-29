@@ -33,8 +33,8 @@ struct SettingsView: View {
                     HStack {
                         Text("状态")
                         Spacer()
-                        Text(gatewayStateText)
-                            .foregroundStyle(gatewayStateColor)
+                        Text(gatewayState.text)
+                            .foregroundStyle(gatewayState.color)
                     }
                     if !gateway.addr.isEmpty {
                         LabeledContent("监听地址", value: gateway.addr)
@@ -196,14 +196,9 @@ struct SettingsView: View {
         listen.trimmingCharacters(in: .whitespaces).hasPrefix("0.0.0.0")
     }
 
-    private var gatewayStateText: String {
-        if gateway.starting { return "启动中…" }
-        return gateway.running ? "运行中" : "未运行"
-    }
-
-    private var gatewayStateColor: Color {
-        if gateway.starting { return .secondary }
-        return gateway.running ? .green : .orange
+    private var gatewayState: (text: String, color: Color) {
+        if gateway.starting { return ("启动中…", .secondary) }
+        return gateway.running ? ("运行中", .green) : ("未运行", .orange)
     }
 
     // MARK: - 行为
@@ -225,8 +220,7 @@ struct SettingsView: View {
             if current.isEmpty {
                 let generated = ListenAddress.generateAPIKey()
                 try await client.setAPIKey(currentKey: settings.apiKey, newKey: generated)
-                settings.apiKey = generated
-                key = generated
+                adopt(generated)
                 NotificationCenter.default.post(name: .wb2apiKeyDidChange, object: nil)
                 statusMessage = "已自动为网关生成 api_key（局域网访问必须鉴权）"
             }
@@ -236,17 +230,9 @@ struct SettingsView: View {
     }
 
     private func syncKeyIfDifferent() async {
-        guard gateway.running, isLoopbackServer, let client = GatewayConfigClient(baseURL: settings.baseURL) else { return }
+        guard gateway.running, settings.isLoopback, let client = GatewayConfigClient(baseURL: settings.baseURL) else { return }
         guard let real = try? await client.readAPIKey(currentKey: settings.apiKey) else { return }
-        if real != settings.apiKey {
-            settings.apiKey = real
-            key = real
-        }
-    }
-
-    private var isLoopbackServer: Bool {
-        guard let h = settings.baseURL?.host?.lowercased() else { return false }
-        return h == "127.0.0.1" || h == "localhost"
+        if real != settings.apiKey { adopt(real) }
     }
 
     /// 把输入框里的 key 写到网关并保存到 App 设置。返回是否成功。
@@ -263,8 +249,7 @@ struct SettingsView: View {
         do {
             // 当前鉴权用的 key 以 settings.apiKey（Keychain）为准，它刚同步过网关
             try await client.setAPIKey(currentKey: settings.apiKey, newKey: trimmed)
-            settings.apiKey = trimmed
-            key = trimmed
+            adopt(trimmed)
             NotificationCenter.default.post(name: .wb2apiKeyDidChange, object: nil)
             statusMessage = trimmed.isEmpty ? "已关闭网关鉴权并保存" : "已写入网关并热生效（已保存到 Keychain）"
             return true
@@ -278,22 +263,33 @@ struct SettingsView: View {
         guard let client = GatewayConfigClient(baseURL: settings.baseURL) else { return }
         do {
             let real = try await client.readAPIKey(currentKey: settings.apiKey)
-            settings.apiKey = real
-            key = real
+            adopt(real)
             statusMessage = "已从网关读取当前 api_key"
         } catch {
             alertMessage = error.localizedDescription
         }
     }
 
+    /// 同步网关里的真实 api_key 到 App 设置与输入框。
+    private func adopt(_ value: String) {
+        settings.apiKey = value
+        key = value
+    }
+
     /// 先停后启（都在后台线程），完成后同步网关的 api_key。
     private func restart() {
         restarting = true
-        let listenTarget = normalizedListenOrDefault()
+        restartGateway(listen: normalizedListenOrDefault()) {
+            restarting = false
+            Task { @MainActor in await self.syncKeyIfDifferent() }
+        }
+    }
+
+    /// 重启内置网关：先停后启，完成后回调。
+    private func restartGateway(listen: String, completion: @escaping () -> Void = {}) {
         gateway.stop {
-            gateway.start(listen: listenTarget) { _ in
-                restarting = false
-                Task { @MainActor in await self.syncKeyIfDifferent() }
+            gateway.start(listen: listen) { _ in
+                completion()
             }
         }
     }
@@ -343,11 +339,7 @@ struct SettingsView: View {
 
     private func restartIfNeeded(listenChanged: Bool) {
         guard listenChanged else { return }
-        let gw = GatewayController.shared
-        let addr = settings.listenAddr
-        gw.stop {
-            gw.start(listen: addr) { _ in }
-        }
+        restartGateway(listen: settings.listenAddr)
     }
 
     private var appVersion: String {

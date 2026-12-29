@@ -43,7 +43,7 @@ jobs:
           export GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC
           export CGO_CFLAGS="-isysroot $SDK -miphoneos-version-min=15.0 -arch arm64"
           export CGO_LDFLAGS="-isysroot $SDK -miphoneos-version-min=15.0 -arch arm64"
-          go build -tags carchive -buildmode=c-archive -trimpath -ldflags "-s -w" -o ../WorkBuddy2API/GoLib/libwb2api.a ./cmd/server
+          go build -tags carchive -buildmode=c-archive -trimpath -ldflags "-s -w -buildid=" -gcflags "all=-dwarf=false" -o ../WorkBuddy2API/GoLib/libwb2api.a ./cmd/server
           ls -lh ../WorkBuddy2API/GoLib/libwb2api.a ../WorkBuddy2API/GoLib/libwb2api.h
           grep -E "WbStart|WbStop|WbStatus" ../WorkBuddy2API/GoLib/libwb2api.h
 

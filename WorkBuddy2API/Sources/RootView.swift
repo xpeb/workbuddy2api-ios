@@ -68,16 +68,9 @@ struct RootView: View {
     /// 内置网关的 api_key 是 config.json 里的那一把：面板必须与它一致，否则 /panel/api 全 401。
     /// 只有面板地址指向内置网关（本机回环）时才自动对齐；连别的网关时保留用户手填的 key。
     private func adoptGatewayKey() {
-        guard isUsingEmbeddedGateway else { return }
-        guard !gateway.apiKey.isEmpty, settings.apiKey != gateway.apiKey else { return }
+        guard settings.isLoopback, !gateway.apiKey.isEmpty, settings.apiKey != gateway.apiKey else { return }
         settings.apiKey = gateway.apiKey
         reloadToken += 1
-    }
-
-    /// 面板地址是否指向本机内置网关（localhost / 127.0.0.1）。
-    private var isUsingEmbeddedGateway: Bool {
-        guard let host = settings.baseURL?.host?.lowercased() else { return false }
-        return host == "127.0.0.1" || host == "localhost"
     }
 
     private func panelScreen(_ url: URL) -> some View {

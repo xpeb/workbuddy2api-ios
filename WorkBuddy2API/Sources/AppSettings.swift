@@ -45,6 +45,12 @@ final class AppSettings: ObservableObject {
         baseURL?.appendingPathComponent("panel", isDirectory: true)
     }
 
+    /// 面板是否指向本机内置网关（127.0.0.1 / localhost）。
+    var isLoopback: Bool {
+        guard let h = baseURL?.host?.lowercased() else { return false }
+        return h == "127.0.0.1" || h == "localhost"
+    }
+
     /// 内置默认面板地址
     static let defaultServerURL = "http://127.0.0.1:7863"
     /// 内置默认监听地址
@@ -106,12 +112,4 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func delete(account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
-    }
 }

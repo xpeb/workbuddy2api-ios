@@ -43,11 +43,11 @@ targets:
           - "-lresolv"
           - "-lpthread"
           - "-framework"
-          - CoreFoundation
-          - "-framework"
           - Security
-          - "-framework"
-          - Foundation
+        # 体积优化：Release 去掉未用代码/符号，链接期裁剪
+        STRIP_INSTALLED_PRODUCT: YES
+        DEAD_CODE_STRIPPING: YES
+        SWIFT_OPTIMIZATION_LEVEL: "-Osize"
     info:
       path: WorkBuddy2API/Info.plist
       properties:
