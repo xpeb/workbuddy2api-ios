@@ -50,5 +50,5 @@ GitHub Actions（`xcode-27` runner）**全程云端编译**，产出未签名 IP
 
 - 部署目标 iOS 17.0；`xcode-27` runner（Xcode 27.3 / iphoneos27.3 SDK）
 - 未签名 IPA 需用 AltStore / SideStore / 全能签 等重签后安装
-- 网关内核来自 [yreidev/workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel)（AGPL-3.0），源码快照在 `gateway/`
+- 网关内核来自 [yreidev/workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel)（AGPL-3.0），精简源码快照在 `gateway/`（已剔除测试文件、测试数据与无关命令行工具，仅保留 `cmd/server` 编译所需内容）
 - 后台音频保活属于常见保活手法，App Store 审核可能认为滥用后台模式；仅建议自签/侧载使用

@@ -9,7 +9,7 @@
 # 行为:
 #   - 下载 codeload tarball 解压，替换 gateway/ 中除本地新增文件以外的内容；
 #   - 保留 cmd/server/ios_export.go（本项目的 c-archive 入口）与 gateway/UPSTREAM.txt；
-#   - 自动剔除 *.test / 前端源码里的 node_modules（只拷构建所需文件，保持仓库干净）；
+#   - 只保留 cmd/server，剔除 *_test.go、前端测试文件与测试数据目录（保持仓库精简）；
 #   - 写回 UPSTREAM.txt（记录上游仓库、commit、appVersion、同步时间）。
 
 set -euo pipefail
@@ -45,13 +45,16 @@ mkdir -p "$GW"
 
 cp "$SRC/go.mod" "$SRC/go.sum" "$SRC/changelog.go" "$GW/"
 
-cp -R "$SRC/cmd" "$GW/cmd"
+# 只拷 cmd/server（其它命令行工具 cmd/credit、cmd/login 等 App 用不到）
+mkdir -p "$GW/cmd"
+cp -R "$SRC/cmd/server" "$GW/cmd/server"
+
 cp -R "$SRC/internal" "$GW/internal"
 cp -R "$SRC/third_party" "$GW/third_party"
 mkdir -p "$GW/docs"
 cp "$SRC/docs/CHANGELOG.md" "$GW/docs/CHANGELOG.md"
 
-# web 只拷前端源码与配置（不拷 node_modules / dist）
+# web 只拷构建所需的前端源码与配置（不拷 node_modules / dist）
 mkdir -p "$GW/web"
 for item in eslint.config.ts index.html package-lock.json package.json public src tsconfig.app.json tsconfig.json tsconfig.node.json vite.config.ts; do
   if [ -e "$SRC/web/$item" ]; then
@@ -59,8 +62,16 @@ for item in eslint.config.ts index.html package-lock.json package.json public sr
   fi
 done
 
-# 删除测试文件（减小仓库体积；网关自身测试在上游跑）
+# 删除测试文件与测试辅助目录（网关自身测试在上游跑，App 只编译 ./cmd/server）
 find "$GW" -name '*_test.go' -type f -delete
+find "$GW/web" -name '*.test.ts' -type f -delete
+rm -rf "$GW/internal/upstream/testdata" \
+       "$GW/third_party/req/internal/testdata" \
+       "$GW/third_party/req/internal/tests"
+
+# 确保 go:embed all:dist 的目录存在（前端构建产物由 CI 现编）
+mkdir -p "$GW/internal/panel/dist"
+touch "$GW/internal/panel/dist/.gitkeep"
 
 # 3) 放回本地 c-archive 入口
 if [ -f "$BACKUP_EXPORT" ]; then
@@ -76,7 +87,7 @@ cat > "$GW/UPSTREAM.txt" <<EOF
 上游 ref（本次同步输入）: $REF
 网关 appVersion: $APPVER
 同步时间（UTC）: $(date -u +%Y-%m-%dT%H:%M:%SZ)
-说明: gateway/ 是该仓库的源码快照（cmd/ internal/ third_party/ web/ docs/CHANGELOG.md go.mod go.sum changelog.go，已去除 *_test.go）。
+说明: gateway/ 是该仓库的精简源码快照（cmd/server、internal/、third_party/、web/ 源码、docs/CHANGELOG.md、go.mod/go.sum、changelog.go；已剔除 *_test.go、前端测试文件、测试数据目录与其它 cmd 工具）。
 本地对上游唯一的改动: 新增 cmd/server/ios_export.go（c-archive 入口，导出 WbStart/WbStop/WbStatus/WbVersion/WbFree）。
 同步上游请运行 scripts/sync-gateway.sh [ref]（或在 GitHub Actions 手动运行 sync-gateway 工作流），脚本会自动保留 ios_export.go。
 EOF

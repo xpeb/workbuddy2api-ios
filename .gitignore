@@ -9,3 +9,6 @@ WorkBuddy2API/GoLib/libwb2api.a
 WorkBuddy2API/GoLib/libwb2api.h
 gateway/internal/panel/dist/assets/
 lib/
+
+# 本地下载的构建产物
+out*/
