@@ -36,8 +36,13 @@ struct RootView: View {
         .onChange(of: settings.keepAliveEnabled) { _, enabled in
             if enabled { keepAlive.start() } else { keepAlive.stop() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .wb2apiKeyDidChange)) { _ in
+            reloadToken += 1
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            if settings.keepAliveEnabled { keepAlive.resumeIfNeeded() }
+            if settings.keepAliveEnabled {
+                if keepAlive.running { keepAlive.resumeIfNeeded() } else { keepAlive.start() }
+            }
             gateway.refreshStatus()
             if !gateway.running { ensureGateway() }
         }

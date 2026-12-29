@@ -6,6 +6,11 @@
 //
 // 说明：这是 iOS 上常见的保活手法，App Store 审核可能认为滥用后台模式；本项目只做自签/侧载使用。
 // 音频文件由本文件在运行时生成（44 字节 WAV 头 + 约 1 秒静音 PCM），不占仓库体积。
+//
+// 增强的恢复手段：
+//   - 音频会话被打断（来电 / Siri）结束后恢复；
+//   - 音频路由变化（蓝牙耳机断开、拔插耳机）后若发现没在播放则重启播放；
+//   - 前台每 20s 心跳检查一次，发现播放器停了但保活开关开着就重新拉起。
 
 import AVFoundation
 import Foundation
@@ -17,11 +22,18 @@ final class AudioKeepAlive: NSObject, ObservableObject {
     @Published private(set) var lastError: String?
 
     private var player: AVAudioPlayer?
-    private var token: Any?
+    private var observers: [NSObjectProtocol] = []
+    private var timer: Timer?
     private var silenceURL: URL?
 
     func start() {
-        guard !running else { return }
+        if !running {
+            startPlayer()
+        }
+        installObserversIfNeeded()
+    }
+
+    private func startPlayer() {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
@@ -34,26 +46,12 @@ final class AudioKeepAlive: NSObject, ObservableObject {
             p.prepareToPlay()
             guard p.play() else {
                 lastError = "音频播放启动失败"
+                running = false
                 return
             }
             player = p
             running = true
             lastError = nil
-
-            // 被电话等打断后恢复
-            token = NotificationCenter.default.addObserver(
-                forName: AVAudioSession.interruptionNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] note in
-                guard let self else { return }
-                let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
-                    .flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
-                // 中断开始（来电等）时系统会暂停音频，无需动作；结束后尝试恢复
-                if type == .ended {
-                    Task { @MainActor in self.resumeIfNeeded() }
-                }
-            }
         } catch {
             lastError = error.localizedDescription
             running = false
@@ -64,18 +62,50 @@ final class AudioKeepAlive: NSObject, ObservableObject {
         player?.stop()
         player = nil
         running = false
-        if let token {
-            NotificationCenter.default.removeObserver(token)
-            self.token = nil
-        }
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers.removeAll()
+        timer?.invalidate()
+        timer = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
-    /// 回到前台时补一次 play（系统可能在我们不知情时停了播放器）
+    /// 若播放器已停止但保活开关开着，尝试重新激活会话并播放。
     func resumeIfNeeded() {
-        guard running, let p = player, !p.isPlaying else { return }
-        try? AVAudioSession.sharedInstance().setActive(true)
-        _ = p.play()
+        guard running else { return }
+        if let p = player, p.isPlaying { return }
+        // 播放器对象可能被系统释放或播放失败：重建一个更可靠
+        startPlayer()
+    }
+
+    // MARK: - 监听与心跳
+
+    private func installObserversIfNeeded() {
+        guard observers.isEmpty else { return }
+        let nc = NotificationCenter.default
+
+        observers.append(nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil, queue: .main
+        ) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                .flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
+            if type == .ended {
+                Task { @MainActor in self?.resumeIfNeeded() }
+            }
+        })
+
+        // 路由变化（例如蓝牙耳机断开）会导致播放器暂停
+        observers.append(nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.resumeIfNeeded() }
+        })
+
+        // 前台兜底心跳：20s 一次，只在确认没在播时才动作
+        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.resumeIfNeeded() }
+        }
     }
 
     // MARK: - 静音 WAV
