@@ -3,7 +3,7 @@
 [workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel) 的原生 iOS 外壳（SwiftUI + WKWebView）。
 
 - **面板**：内嵌 `/panel/` Web 管理面板，自动把管理员 `api_key` 注入面板的 `localStorage`
-- **设置**：服务器地址 + 管理员密钥（Keychain，只存本机）
+- **开箱即用**：内置默认面板地址 `http://127.0.0.1:7863`，首次打开直接进入面板；地址与管理员密钥可在设置页修改（密钥存 Keychain）
 - **后台音频保活**：循环播放静音 WAV + `AVAudioSession(.playback)` + `UIBackgroundModes=audio`，切后台后保持进程
 - **构建**：GitHub Actions（`xcode-27` runner）编译**未签名 IPA**，无需签名证书
 

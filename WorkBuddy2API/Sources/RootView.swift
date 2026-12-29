@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 xpeb
 // SPDX-License-Identifier: MIT
 //
-// 根视图：未配置时显示引导页，已配置时显示面板 + 顶部工具条 + 设置弹层。
+// 根视图：直接显示面板 + 顶部工具条 + 设置弹层（内置默认地址，开箱即用）。
 
 import SwiftUI
 
@@ -14,10 +14,11 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if settings.isConfigured, let panelURL = settings.panelURL {
+            if let panelURL = settings.panelURL {
                 panelScreen(panelURL)
             } else {
-                SetupView(onDone: { reloadToken += 1 })
+                Text("面板地址无效，请在设置中修改")
+                    .foregroundStyle(.secondary)
             }
         }
         .sheet(isPresented: $showSettings) {

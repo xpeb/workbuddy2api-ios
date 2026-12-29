@@ -23,11 +23,6 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(keepAliveEnabled, forKey: Keys.keepAlive) }
     }
 
-    /// 是否已设置过（引导页 vs 主界面）
-    var isConfigured: Bool {
-        !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     /// 规范化后的服务器根地址（去掉尾部 / 与 /panel 路径）
     var baseURL: URL? {
         var s = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -45,6 +40,9 @@ final class AppSettings: ObservableObject {
         baseURL?.appendingPathComponent("panel", isDirectory: true)
     }
 
+    /// 内置默认面板地址
+    static let defaultServerURL = "http://127.0.0.1:7863"
+
     private enum Keys {
         static let serverURL = "wb2api.serverURL"
         static let keepAlive = "wb2api.keepAlive"
@@ -53,7 +51,9 @@ final class AppSettings: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        serverURL = defaults.string(forKey: Keys.serverURL) ?? ""
+        // 默认直连本机网关（workbuddy2api-panel 默认监听 :7863），开箱即用；
+        // 面板不在本机时可在设置页修改，修改结果写回 UserDefaults。
+        serverURL = defaults.string(forKey: Keys.serverURL) ?? AppSettings.defaultServerURL
         keepAliveEnabled = defaults.object(forKey: Keys.keepAlive) as? Bool ?? true
         apiKey = Keychain.get(account: Keys.apiKeyAccount) ?? ""
     }

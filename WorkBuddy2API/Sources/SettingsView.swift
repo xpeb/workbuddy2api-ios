@@ -18,14 +18,14 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("http://192.168.1.10:7863", text: $server)
+                    TextField("http://127.0.0.1:7863", text: $server)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                 } header: {
                     Text("面板地址")
                 } footer: {
-                    Text("不带 /panel；保存后自动重新加载面板。")
+                    Text("默认 http://127.0.0.1:7863（本机网关监听端口），不带 /panel；保存后自动重新加载面板。")
                 }
 
                 Section {
