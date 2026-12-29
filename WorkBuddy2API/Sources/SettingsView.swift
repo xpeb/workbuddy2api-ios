@@ -46,7 +46,7 @@ struct SettingsView: View {
                     Button(restarting ? "重启中…" : "重启网关") {
                         restart()
                     }
-                    .disabled(restarting)
+                    .disabled(restarting || gateway.starting)
                     if !gateway.lastError.isEmpty {
                         Text(gateway.lastError).font(.caption).foregroundStyle(.red)
                     }
@@ -292,6 +292,7 @@ struct SettingsView: View {
 
     /// 先停后启（都在后台线程），完成后同步网关的 api_key。
     private func restart() {
+        guard !restarting, !gateway.starting else { return }
         restarting = true
         restartGateway(listen: normalizedListenOrDefault()) {
             restarting = false
