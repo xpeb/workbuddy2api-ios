@@ -1,0 +1,49 @@
+name: ios-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 构建面板前端（供 go:embed）
+        working-directory: gateway/web
+        run: |
+          npm ci --no-audit --no-fund
+          npx vite build
+          ls -la ../internal/panel/dist | head
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: gateway/go.sum
+
+      - name: 用 Go 直接编译 iOS 静态库（c-archive）
+        working-directory: gateway
+        run: |
+          set -euxo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CC=$(xcrun --sdk iphoneos -f clang)
+          export GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC
+          export CGO_CFLAGS="-isysroot $SDK -miphoneos-version-min=15.0 -arch arm64"
+          export CGO_LDFLAGS="-isysroot $SDK -miphoneos-version-min=15.0 -arch arm64"
+          go build -tags carchive -buildmode=c-archive -trimpath -ldflags "-s -w" -o /tmp/libwb2api.a ./cmd/server
+          ls -lh /tmp/libwb2api.a /tmp/libwb2api.h
+          grep -E "WbStart|WbStop|WbStatus|WbFree" /tmp/libwb2api.h | head
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: wb2api-ios-lib
+          path: |
+            /tmp/libwb2api.a
+            /tmp/libwb2api.h
+          retention-days: 7
