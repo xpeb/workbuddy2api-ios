@@ -93,6 +93,7 @@ export const CONFIG_TABS: ConfigTab[] = [
         fields: [
           toggle('checkin_enabled', ['schedule', 'checkin_enabled'], '自动签到', '同时覆盖 WorkBuddy 账号与 Trae 国内版账号（当日已签自动跳过）；Qoder 与商汤小浣熊暂不支持自动签到'),
           toggle('checkin_on_add', ['schedule', 'checkin_on_add'], '添加 / 导入账号后立即签到', '默认关闭：新号入池后不立即紧接着发签到请求，交由定时签到错峰执行；手动单号签到不受影响'),
+          toggle('checkin_spread', ['schedule', 'checkin_spread'], '分散签到', '默认关闭。设置至少两个不同的签到时点后，将 WorkBuddy 个人号随机均分到当天剩余时点，失败后可在后续时点重试。国内版个人号签到后随即检查连登和补偿，最后一个时点查企业号额度并执行 Trae 签到。手动签到不受影响'),
           hours('checkin_hours', 'checkin_hours', '签到时点', '9, 21'),
         ],
       },
@@ -214,10 +215,11 @@ export const CONFIG_TABS: ConfigTab[] = [
           num('idle_weight_per_hour', ['pool', 'idle_weight_per_hour'], '闲置补偿 / 小时', '0.5', { step: 0.1 }),
           num('idle_weight_max', ['pool', 'idle_weight_max'], '闲置补偿上限', '5', { step: 0.1 }),
           duration('cost_explore_interval', ['pool', 'cost_explore_interval'], '成本探索窗口', '30m', '垄断破除：免费层垄断时定期搭车探索未知号；0 关停'),
-          num('credit_floor', ['pool', 'credit_floor'], '积分保底', '100', { min: 0, hint: '余额低于此值不再接实测收费模型（保住免费模型可用）；0 关闭' }),
+          num('credit_floor', ['pool', 'credit_floor'], '积分保底', '100', { min: 0, hint: '余额低于此值不再接实测收费模型（保住免费模型可用）；0 关闭；各账号可在详情抽屉或批量操作单独覆盖' }),
           toggle('prefer_expiring', ['pool', 'prefer_expiring'], '快过期积分优先', '软偏好：弱于会话粘性与模型成本分层'),
           duration('expiring_soon', ['pool', 'expiring_soon'], '快过期路由窗口', '168h', '窗口内有快过期批次的账号选号权重 ×3（不排序、与金额无关）；0 关闭'),
           duration('ttl', ['session_sticky', 'ttl'], '会话粘性 TTL', '30m', undefined, true),
+          num('max_per_account', ['session_sticky', 'max_per_account'], '单账号活跃粘性会话上限', '0', { min: 0, hint: '同一账号同时允许绑定的未过期粘性会话数上限（老会话 TTL 过期前不再接新会话）；0 = 不限制；各账号可在详情抽屉或批量操作单独覆盖；保存即生效（需开启会话粘性路由）' }),
         ],
       },
     ],
@@ -426,4 +428,147 @@ export function validateField(f: FieldDef, value: string | boolean): string | nu
 /** 与初始值不同的字段名 */
 export function changedFields(initial: FormValues, current: FormValues): string[] {
   return ALL_FIELDS.filter((f) => String(initial[f.name] ?? '').trim() !== String(current[f.name] ?? '').trim()).map((f) => f.name)
+}
+
+/** 外部设备令牌是否处于动态刷新模式（文件、按号目录或面板推送 API） */
+export function isDynamicDeviceTokenMode(mode?: string): boolean {
+  return mode === 'file' || mode === 'dir' || mode === 'push_global' || mode === 'push_per_account'
+}
+
+export interface AntiRiskPresetItem {
+  name: string
+  label: string
+  tab: ConfigTabId
+  tabLabel: string
+  current: string | boolean
+  target: string | boolean
+  reason: string
+  changed: boolean
+  skippedReason?: string
+}
+
+const TAB_LABEL_BY_ID: Record<ConfigTabId, string> = Object.fromEntries(
+  CONFIG_TABS.map((t) => [t.id, t.label]),
+) as Record<ConfigTabId, string>
+
+interface PresetRule {
+  name: string
+  displayLabel?: string
+  target: string | boolean
+  reason: string
+  onlyDynamicDeviceToken?: boolean
+}
+
+// 国内版防风控保守预设（全部热生效；仅设国内版 max_rpm=6、不改 max_in_flight 保持 3、不改国际版与个性化项）
+const ANTI_RISK_PRESET_RULES: PresetRule[] = [
+  {
+    name: 'max_rpm',
+    target: '6',
+    reason: '压低国内版单号突发频率，避免高频请求触发限流或风控升级',
+  },
+  {
+    name: 'balance_refresh_minutes',
+    displayLabel: '后台余额刷新间隔（分钟）',
+    target: '30',
+    reason: '将后台余额轮询从 5 分钟降为 30 分钟，减少大号池背景查询噪音',
+  },
+  {
+    name: 'keepalive_account_delay',
+    target: '3m',
+    reason: '启用保活专用账号间大间隔异步错峰，避开多号同秒轮换刷新令牌',
+  },
+  {
+    name: 'task_account_delay',
+    target: '15s',
+    reason: '拉大签到、余额与批量测活的账号间基础停顿，打散批次特征',
+  },
+  {
+    name: 'task_account_jitter',
+    target: '15s',
+    reason: '叠加 0–15s 随机抖动（实际每号 15s–30s），打破固定节拍',
+  },
+  {
+    name: 'checkin_on_add',
+    target: false,
+    reason: '新号入池后不立即紧接着发签到，交由定时任务错峰执行',
+  },
+  {
+    name: 'device_token_max_age',
+    target: '5m',
+    reason: '外部动态供票超过 5 分钟未更新或签发超期时自动硬作废停发（宁缺毋滥）',
+    onlyDynamicDeviceToken: true,
+  },
+]
+
+function normalizePresetComparable(f: FieldDef, v: string | boolean | undefined): string {
+  if (f.kind === 'switch') return v ? 'true' : 'false'
+  const raw = String(v ?? '').trim()
+  if (raw === '') return String(f.placeholder ?? '').trim()
+  if (f.kind === 'duration' && DURATION_RE.test(raw)) return String(parseDurationMs(raw))
+  if (f.kind === 'number') {
+    const n = Number(raw)
+    if (Number.isFinite(n)) return String(n)
+  }
+  return raw
+}
+
+/** 计算防风控保守预设的逐项差异预览（只读，不落盘） */
+export function buildAntiRiskPreset(
+  current: FormValues,
+  opts: { dynamicDeviceToken?: boolean } = {},
+): AntiRiskPresetItem[] {
+  const byName = new Map(ALL_FIELDS.map((f) => [f.name, f]))
+  return ANTI_RISK_PRESET_RULES.map((rule) => {
+    const f = byName.get(rule.name)!
+    const tab = tabOfField(rule.name)!
+    const label = rule.displayLabel ?? f.label
+    const cur = current[rule.name] ?? (f.kind === 'switch' ? false : '')
+    if (rule.onlyDynamicDeviceToken && !opts.dynamicDeviceToken) {
+      return {
+        name: rule.name,
+        label,
+        tab,
+        tabLabel: TAB_LABEL_BY_ID[tab],
+        current: cur,
+        target: rule.target,
+        reason: rule.reason,
+        changed: false,
+        skippedReason: '当前未检测到动态外部设备令牌，已跳过（避免误停发静态配置；接入文件 / 目录 / 推送后再设为 5m）',
+      }
+    }
+    const same = normalizePresetComparable(f, cur) === normalizePresetComparable(f, rule.target)
+    return {
+      name: rule.name,
+      label,
+      tab,
+      tabLabel: TAB_LABEL_BY_ID[tab],
+      current: cur,
+      target: rule.target,
+      reason: rule.reason,
+      changed: !same,
+    }
+  })
+}
+
+/** 提取预设中需要写入草稿的字段补丁（仅含实际变化且未被跳过的项） */
+export function presetDraftPatch(items: AntiRiskPresetItem[]): FormValues {
+  const patch: FormValues = {}
+  for (const item of items) {
+    if (item.changed && !item.skippedReason) {
+      patch[item.name] = item.target
+    }
+  }
+  return patch
+}
+
+/** 将预设预览里的字段值格式化为易读中文文本 */
+export function formatPresetValue(name: string, value: string | boolean): string {
+  const f = ALL_FIELDS.find((x) => x.name === name)
+  if (f?.kind === 'switch') return value ? '开启' : '关闭'
+  const raw = String(value ?? '').trim()
+  if (raw === '') return f?.placeholder ? `默认（${f.placeholder}）` : '未设置'
+  if (name === 'balance_refresh_minutes') return `${raw} 分钟`
+  if (name === 'max_rpm' && raw === '0') return '0（不限制）'
+  if ((name === 'keepalive_account_delay' || name === 'device_token_max_age') && raw === '0') return '0（关闭）'
+  return raw
 }

@@ -49,7 +49,7 @@ import (
 // appVersion 网关版本，按语义化版本独立编号（不带 v）：有使用者看得到的改动就在推送前升版本号，
 // 并在 docs/CHANGELOG.md 顶部写好这一版的条目（测试会核对两者一致）；推送到 main 后 CI 自动打
 // vX.Y.Z 标签、建 Release、给镜像打版本标签。规则见 docs/releasing.md。
-const appVersion = "1.16.2-beta.17"
+const appVersion = "1.16.2"
 
 // usagePathFor 由 state 文件路径推出用量文件路径：同目录、文件名 usage.json。
 // 这样 config 里改 state_file 时用量数据跟着走，不需要额外配置项。
@@ -195,7 +195,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		redisMode = "upstash"
 	}
 	if cfg.SessionSticky.Enabled {
-		sessRouter = session.New(sessionConfig(cfg.SessionTTL, cfg.SessionGCInterval, store, p))
+		sessRouter = session.New(sessionConfig(cfg.SessionTTL, cfg.SessionGCInterval, cfg.SessionSticky.MaxPerAccount, store, p))
 		sessRouter.LoadFromStore() // 启动时从 Redis 恢复粘性（读操作仅此处）
 		sessRouter.StartGC()
 		defer sessRouter.StopGC()
@@ -212,6 +212,12 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 			return sessRouter.Count()
 		}
 		return 0
+	}
+	var sessCounts func() map[string]int
+	var sessLimit func() int
+	if sessRouter != nil {
+		sessCounts = sessRouter.AccountCounts
+		sessLimit = sessRouter.MaxPerAccount
 	}
 
 	wireModelCatalog(p, up) // 位于 up 装配之后：倍率表与目录由探测下发，选号时读实时快照
@@ -265,6 +271,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		Pool:           p,
 		Upstream:       up,
 		CheckinHours:   cfg.Schedule.CheckinHours,
+		CheckinSpread:  cfg.Schedule.CheckinSpread,
 		TravelHours:    cfg.Schedule.TravelHours,
 		ActivityHours:  cfg.Schedule.ActivityHours,
 		KeepaliveHours: cfg.Schedule.KeepaliveHours,
@@ -293,6 +300,8 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
 		log.Printf("签到已禁用（schedule.checkin_enabled=false）")
+	case sch.CheckinSpreadEnabled():
+		log.Printf("签到已启用：%v 点（个人号分散签到，国内版个人号随签随跑连登管家，最后一个时点查企业号额度并执行多平台签到）", cfg.Schedule.CheckinHours)
 	default:
 		log.Printf("签到已启用：%v 点（签到 + 余额查询解冻）", cfg.Schedule.CheckinHours)
 	}
@@ -473,24 +482,26 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 	var cfgMu sync.RWMutex
 
 	pn := panel.New(panel.Config{
-		Providers:   providerManager,
-		Pool:        p,
-		Usage:       rec,
-		Keys:        keys,
-		RequestLog:  requestLog,
-		TaskLog:     taskLog,
-		SystemLog:   systemLog,
-		CreditLog:   creditLog,
-		Upstream:    up,
-		Scheduler:   sch,
-		AuthDir:     cfg.AuthDir,
-		APIKey:      cfg.APIKey,
-		RedisMode:   redisMode,
-		StickyCount: sessCount,
-		Version:     appVersion,
-		Changelog:   wb2api.Changelog,
-		Updater:     upd,
-		Live:        live,
+		Providers:    providerManager,
+		Pool:         p,
+		Usage:        rec,
+		Keys:         keys,
+		RequestLog:   requestLog,
+		TaskLog:      taskLog,
+		SystemLog:    systemLog,
+		CreditLog:    creditLog,
+		Upstream:     up,
+		Scheduler:    sch,
+		AuthDir:      cfg.AuthDir,
+		APIKey:       cfg.APIKey,
+		RedisMode:    redisMode,
+		StickyCount:  sessCount,
+		StickyCounts: sessCounts,
+		StickyLimit:  sessLimit,
+		Version:      appVersion,
+		Changelog:    wb2api.Changelog,
+		Updater:      upd,
+		Live:         live,
 		// 模型上限探测数据（scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
 		ProbeFile:  stateSibling(cfg.StateFile, "output_probes.json"),
@@ -504,7 +515,7 @@ func run(ctx context.Context, cfg *Config, cfgPath string, upd *selfupdate.Updat
 		SaveConfig: func(raw []byte) ([]string, error) {
 			cfgMu.Lock()
 			defer cfgMu.Unlock()
-			return saveConfig(raw, cfgPath, live, p, up, sch, logs)
+			return saveConfig(raw, cfgPath, live, p, up, sch, logs, sessRouter)
 		},
 		SaveUpdateChannel: func(channel string) error {
 			cfgMu.Lock()
@@ -862,7 +873,7 @@ var renameConfig = os.Rename
 // 落盘用"先写 tmp 再 rename"原子替换，且优先保留磁盘上的原始 JSON 结构（只改
 // 面板表单覆盖到的键），避免把用户手写的注释性字段/未知键洗掉——这里直接整体
 // 序列化校验后的配置，未知键在 json.Unmarshal 时已丢失，故先合并原始 map。
-func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler, logs logStores) ([]string, error) {
+func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up *upstream.Client, sch *scheduler.Scheduler, logs logStores, sess ...*session.Router) ([]string, error) {
 	// 1) 解析原始 JSON 为 map（保留用户手写的未知键），再叠加面板提交的键。
 	oldRaw, err := os.ReadFile(path)
 	if err != nil {
@@ -939,6 +950,9 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	p.SetSoftRateMax(runtimeCfg.SoftRateMaxDur)
 	p.SetCostExploreInterval(runtimeCfg.CostExploreIntervalDur) // costTier 探索窗口热生效（0 关停）
 	p.SetCreditFloor(runtimeCfg.Pool.CreditFloor)               // 积分保底热生效（0 = 关闭）
+	if len(sess) > 0 && sess[0] != nil {
+		sess[0].SetMaxPerAccount(runtimeCfg.SessionSticky.MaxPerAccount) // 单账号活跃粘性会话上限热生效（0 = 不限）
+	}
 	p.SetRestrictionWave(runtimeCfg.Pool.RestrictionWaveThreshold, runtimeCfg.RestrictionWaveWindowDur, runtimeCfg.RestrictionWavePauseDur)
 	p.SetWeights(runtimeCfg.Pool.IdleWeightPerHour, runtimeCfg.Pool.IdleWeightMax)
 	p.SetPreferExpiring(runtimeCfg.Pool.PreferExpiring)
@@ -953,6 +967,7 @@ func saveConfig(raw []byte, path string, live *livecfg.Holder, p *pool.Pool, up 
 	sch.SetBalanceInterval(runtimeCfg.BalanceRefreshInterval)
 	sch.SetLivenessInterval(runtimeCfg.LivenessInterval)
 	sch.SetSessionHeartbeatInterval(runtimeCfg.SessionHeartbeatInterval)
+	sch.SetCheckinSpread(runtimeCfg.Schedule.CheckinSpread)
 	sch.SetIncludeDisabledInTasks(runtimeCfg.Schedule.IncludeDisabledInTasks)
 	sch.SetKeepaliveRenewBefore(runtimeCfg.KeepaliveRenewBeforeDur)
 	sch.SetTaskPacing(scheduler.TaskPacing{

@@ -155,6 +155,7 @@ type Config struct {
 		//   - 无需猜测哨兵（[-1] 之类），非法小时一律报错并提示改用本开关。
 		// 旧 config 里的该键因 JSON 未知字段而自然忽略，不报错。
 		CheckinEnabled bool `json:"checkin_enabled"` // 缺省 true；false = 关签到
+		CheckinSpread  bool `json:"checkin_spread"`  // 默认关闭；开启后将个人号分散到不同签到时点
 		// CheckinOnAdd 面板添加 / 导入账号完成后是否立即触发一次每日签到（缺省 false）。
 		// 默认关闭：新号入池后不再立刻紧接着发签到请求，交由定时签到错峰执行；
 		// 手动单号签到、余额查询与国际版注册/试用激活不受影响。热生效。
@@ -352,6 +353,9 @@ type Config struct {
 		Enabled    bool   `json:"enabled"`     // 默认 true
 		TTL        string `json:"ttl"`         // 会话绑定 TTL，默认 "30m"
 		GCInterval string `json:"gc_interval"` // 会话 GC 周期，默认 "5m"
+		// MaxPerAccount 单账号同时允许绑定的未过期活跃粘性会话数默认上限；0 = 不限制。
+		// 老会话 TTL 过期前不再向满额账号分配新会话；各账号可在面板详情或批量操作单独覆盖。热生效。
+		MaxPerAccount int `json:"max_per_account"`
 	} `json:"session_sticky"`
 
 	// 解析后
@@ -647,6 +651,11 @@ func applyEnv(c *Config) {
 			c.Upstream.TLSFingerprint = b
 		}
 	}
+	if v := os.Getenv("WB2A_SESSION_MAX_PER_ACCOUNT"); v != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			c.SessionSticky.MaxPerAccount = n
+		}
+	}
 	if v := os.Getenv("WB2A_SANITIZE_FINGERPRINTS"); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			c.Features.SanitizeBlacklistFingerprints = b
@@ -739,6 +748,10 @@ func (c *Config) normalize() error {
 	}
 	if c.SessionGCInterval, err = time.ParseDuration(c.SessionSticky.GCInterval); err != nil {
 		return fmt.Errorf("session_sticky.gc_interval: %w", err)
+	}
+	// 单账号活跃粘性会话数上限：0 是合法默认（不限），负值钳 0。
+	if c.SessionSticky.MaxPerAccount < 0 {
+		c.SessionSticky.MaxPerAccount = 0
 	}
 	// 快过期窗口：空 = 禁用（ExpiringSoonDur 0）；非空必须可解析（拼写错误 fail fast）。
 	if c.Pool.ExpiringSoon != "" {
