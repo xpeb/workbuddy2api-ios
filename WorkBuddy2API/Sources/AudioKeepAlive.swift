@@ -21,11 +21,14 @@ final class AudioKeepAlive: NSObject, ObservableObject {
     @Published private(set) var lastError: String?
 
     private var player: AVAudioPlayer?
+    /// 期望状态：保活开关开着就是 true。播放失败后心跳据此重试（running 只是当前是否在播）。
+    private var enabled = false
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
     private var silenceURL: URL?
 
     func start() {
+        enabled = true
         if !running {
             startPlayer()
         }
@@ -58,6 +61,7 @@ final class AudioKeepAlive: NSObject, ObservableObject {
     }
 
     func stop() {
+        enabled = false
         player?.stop()
         player = nil
         running = false
@@ -68,9 +72,9 @@ final class AudioKeepAlive: NSObject, ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
-    /// 若播放器已停止但保活开关开着，尝试重新激活会话并播放。
+    /// 保活开关开着但播放器已停（或上次启动失败）时，重新激活会话并播放。
     func resumeIfNeeded() {
-        guard running else { return }
+        guard enabled else { return }
         if let p = player, p.isPlaying { return }
         // 播放器对象可能被系统释放或播放失败：重建一个更可靠
         startPlayer()

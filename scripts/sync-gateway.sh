@@ -30,8 +30,10 @@ tar -xzf "$TMP/src.tar.gz" -C "$TMP/src" --strip-components=1
 
 SRC="$TMP/src"
 
-# 解析真实 commit SHA（用于可追溯）
-COMMIT="$(curl -fsSL "https://api.github.com/repos/$REPO/commits/$REF" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha","unknown"))' 2>/dev/null || echo "$REF")"
+# 解析真实 commit SHA（用于可追溯）；有 GITHUB_TOKEN 时带上，避免匿名 API 限流
+CURL_AUTH=()
+if [ -n "${GITHUB_TOKEN:-}" ]; then CURL_AUTH=(-H "Authorization: Bearer $GITHUB_TOKEN"); fi
+COMMIT="$(curl -fsSL ${CURL_AUTH[@]+"${CURL_AUTH[@]}"} "https://api.github.com/repos/$REPO/commits/$REF" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha","unknown"))' 2>/dev/null || echo "$REF")"
 
 # 1) 备份本地新增的 c-archive 入口
 BACKUP_EXPORT="$TMP/ios_export.go"
@@ -81,7 +83,12 @@ fi
 # 4) 提取上游 appVersion
 APPVER="$(grep -m1 'const appVersion =' "$GW/cmd/server/main.go" | sed -E 's/.*"([^"]+)".*/\1/')"
 
-cat > "$GW/UPSTREAM.txt" <<EOF
+OLD_COMMIT="$(grep -m1 '^上游 commit:' "$GW/UPSTREAM.txt" 2>/dev/null | sed -E 's/^上游 commit:[[:space:]]*//' || true)"
+OLD_VER="$(grep -m1 '^网关 appVersion:' "$GW/UPSTREAM.txt" 2>/dev/null | sed -E 's/^网关 appVersion:[[:space:]]*//' || true)"
+if [ "$OLD_COMMIT" = "$COMMIT" ] && [ "$OLD_VER" = "$APPVER" ]; then
+  echo "==> 上游未变化（$COMMIT, $APPVER），UPSTREAM.txt 保持原样"
+else
+  cat > "$GW/UPSTREAM.txt" <<EOF
 上游仓库: https://github.com/$REPO
 上游 commit: $COMMIT
 上游 ref（本次同步输入）: $REF
@@ -91,5 +98,6 @@ cat > "$GW/UPSTREAM.txt" <<EOF
 本地对上游唯一的改动: 新增 cmd/server/ios_export.go（c-archive 入口，导出 WbStart/WbStop/WbStatus/WbVersion/WbFree）。
 同步上游请运行 scripts/sync-gateway.sh [ref]（或在 GitHub Actions 手动运行 sync-gateway 工作流），脚本会自动保留 ios_export.go。
 EOF
+fi
 
 echo "==> 完成：上游 $COMMIT (appVersion=$APPVER)"

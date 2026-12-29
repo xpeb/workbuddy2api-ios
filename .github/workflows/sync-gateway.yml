@@ -1,7 +1,7 @@
 name: sync-gateway
 
 # 手动触发：从上游拉指定 ref（分支/tag/commit，默认 main）覆盖 gateway/ 源码快照并推送。
-# 推送后由 push 事件自动触发 iOS Build，生成内置新网关的未签名 IPA。
+# 用 GITHUB_TOKEN 的 push 不会触发其它 workflow，所以推送成功后在最后一步显式 dispatch iOS Build。
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   sync:
@@ -22,10 +23,26 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: gateway/go.sum
+
       - name: 同步 gateway/ 源码快照
-        run: bash scripts/sync-gateway.sh "${{ github.event.inputs.ref || 'main' }}"
+        env:
+          REF: ${{ github.event.inputs.ref || 'main' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/sync-gateway.sh "$REF"
+
+      - name: 编译校验（含 ios_export.go）
+        working-directory: gateway
+        run: |
+          set -euxo pipefail
+          CGO_ENABLED=1 go build -tags carchive -buildmode=c-archive -trimpath -ldflags "-s -w" -o /tmp/libwb2api.a ./cmd/server
+          ls -lh /tmp/libwb2api.a
 
       - name: 提交并推送（如有变化）
+        id: commit
         run: |
           set -e
           git config user.name "github-actions[bot]"
@@ -33,7 +50,16 @@ jobs:
           git add gateway/
           if git diff --cached --quiet; then
             echo "无变化，不提交"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git commit -m "chore(gateway): 同步上游源码快照"
+          VER=$(grep -m1 'const appVersion =' gateway/cmd/server/main.go | sed -E 's/.*"([^"]+)".*/\1/')
+          git commit -m "chore(gateway): 同步上游 ${VER:-unknown}"
           git push origin HEAD:main
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: 触发 iOS Build
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run ios.yml --ref main

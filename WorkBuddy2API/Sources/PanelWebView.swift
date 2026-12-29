@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // WKWebView 容器：加载面板 /panel/，注入 api_key（localStorage wb2api.key），
-// 支持返回/前进/刷新/分享、离线提示。
+// 支持返回/前进手势。
 
 import SwiftUI
 import WebKit
@@ -20,9 +20,7 @@ struct PanelWebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.websiteDataStore = .default()
         // 密钥在文档开始前注入（比 didFinish 后 evaluateJavaScript 更早，面板首个请求就带上）
-        if let script = Coordinator.userScript(apiKey: apiKey) {
-            config.userContentController.addUserScript(script)
-        }
+        config.userContentController.addUserScript(Coordinator.userScript(apiKey: apiKey))
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -32,9 +30,7 @@ struct PanelWebView: UIViewRepresentable {
         webView.isOpaque = false
         webView.backgroundColor = .systemBackground
         webView.scrollView.backgroundColor = .systemBackground
-        webView.customUserAgent = nil
 
-        context.coordinator.webView = webView
         load(webView, coordinator: context.coordinator)
         return webView
     }
@@ -51,11 +47,11 @@ struct PanelWebView: UIViewRepresentable {
         }
         if context.coordinator.lastKey != apiKey {
             context.coordinator.lastKey = apiKey
-            // 更新 userScript（下次加载生效）+ 当前页立即写入
-            if let script = Coordinator.userScript(apiKey: apiKey) {
-                webView.configuration.userContentController.removeAllUserScripts()
-                webView.configuration.userContentController.addUserScript(script)
-            }
+            // 更新 userScript（下次加载生效）+ 当前页立即写入。
+            // 空 key 也要替换脚本：旧脚本会把旧密钥重新写回 localStorage。
+            let uc = webView.configuration.userContentController
+            uc.removeAllUserScripts()
+            uc.addUserScript(Coordinator.userScript(apiKey: apiKey))
             context.coordinator.injectKey(webView)
         }
     }
@@ -69,7 +65,6 @@ struct PanelWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var parent: PanelWebView
-        weak var webView: WKWebView?
         var lastURL: URL?
         var lastReloadToken = -1
         var lastKey: String?
@@ -79,10 +74,16 @@ struct PanelWebView: UIViewRepresentable {
         }
 
         /// 在文档开始（DOM 构建前）把 api_key 写进面板的 localStorage（面板前端读 wb2api.key）。
-        static func userScript(apiKey: String) -> WKUserScript? {
-            guard !apiKey.isEmpty else { return nil }
-            let js = "try { localStorage.setItem('wb2api.key', '\(jsEscape(apiKey))'); } catch (e) {}"
-            return WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        static func userScript(apiKey: String) -> WKUserScript {
+            WKUserScript(source: keyScript(apiKey), injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        }
+
+        /// 写 key；空 key 时删掉旧值，避免面板继续发已失效的旧密钥。
+        static func keyScript(_ apiKey: String) -> String {
+            if apiKey.isEmpty {
+                return "try { localStorage.removeItem('wb2api.key'); } catch (e) {}"
+            }
+            return "try { localStorage.setItem('wb2api.key', '\(jsEscape(apiKey))'); } catch (e) {}"
         }
 
         static func jsEscape(_ s: String) -> String {
@@ -90,6 +91,8 @@ struct PanelWebView: UIViewRepresentable {
                 .replacingOccurrences(of: "'", with: "\\'")
                 .replacingOccurrences(of: "\n", with: "\\n")
                 .replacingOccurrences(of: "\r", with: "\\r")
+                .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -98,11 +101,7 @@ struct PanelWebView: UIViewRepresentable {
 
         /// 把 api_key 写进面板的 localStorage（面板前端读 wb2api.key）
         func injectKey(_ webView: WKWebView) {
-            let key = parent.apiKey
-            guard !key.isEmpty else { return }
-            let js = "try { localStorage.setItem('wb2api.key', '\(Self.jsEscape(key))'); } catch (e) {}"
-            webView.evaluateJavaScript(js, completionHandler: nil)
+            webView.evaluateJavaScript(Self.keyScript(parent.apiKey), completionHandler: nil)
         }
-
     }
 }

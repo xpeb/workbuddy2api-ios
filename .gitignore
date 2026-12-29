@@ -7,8 +7,8 @@ DerivedData/
 # 构建产物（CI 用 go build -buildmode=c-archive 生成，不入库）
 WorkBuddy2API/GoLib/libwb2api.a
 WorkBuddy2API/GoLib/libwb2api.h
+WorkBuddy2API/Info.plist
 gateway/internal/panel/dist/assets/
-lib/
 
 # 本地下载的构建产物
 out*/

@@ -25,7 +25,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.xpeb.workbuddy2api
         PRODUCT_NAME: WorkBuddy2API
-        MARKETING_VERSION: "1.0.0"
+        # CI 会用内核 appVersion（gateway/cmd/server/main.go）覆盖 MARKETING_VERSION；本地构建时可手动同步
+        MARKETING_VERSION: "1.16.2"
         CURRENT_PROJECT_VERSION: "1"
         # Info.plist 由下面的 info: 生成（数组/布尔值都在那里写），不再与 GENERATE_INFOPLIST_FILE 混用
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -67,6 +68,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # 面板可指向用户自定义的 http 网关（含远端），保留任意 http 加载；只用本机/局域网时可收窄为仅 NSAllowsLocalNetworking
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true

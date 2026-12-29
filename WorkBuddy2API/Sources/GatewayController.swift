@@ -10,13 +10,13 @@
 import Combine
 import Foundation
 
-/// WbStatus 返回的 JSON 快照
+/// WbStatus 返回的 JSON 快照。字段全部可选：Go 侧增删字段或返回精简兜底 JSON 时不会解码失败。
 struct GatewayStatus: Decodable {
-    var running = false
-    var addr = ""
-    var apiKey = ""
-    var error = ""
-    var version = ""
+    var running: Bool?
+    var addr: String?
+    var apiKey: String?
+    var error: String?
+    var version: String?
 
     enum CodingKeys: String, CodingKey {
         case running, addr, error, version
@@ -32,10 +32,14 @@ final class GatewayController: ObservableObject {
     /// 是否运行中
     @Published private(set) var running = false
     @Published private(set) var starting = false
+    @Published private(set) var stopping = false
     @Published private(set) var addr = ""
     @Published private(set) var version = ""
     @Published private(set) var apiKey = ""
     @Published private(set) var lastError = ""
+
+    /// 停止过程中的等待回调：重复调用 stop 时排队，等真正停完一起回调。
+    private var stopWaiters: [() -> Void] = []
 
     /// 数据目录：Documents/WB2API（App 沙盒内，配置/账号/状态都在这里）
     var dataDir: URL {
@@ -45,11 +49,13 @@ final class GatewayController: ObservableObject {
 
     /// 启动网关（幂等、异步）。listen 为监听地址（如 127.0.0.1:7863）。
     /// 完成后回调（主线程）：nil 表示成功，否则为错误信息。
+    /// 已在运行直接回调成功；正在启动/停止时忽略本次调用（启动中的那次完成时会回调）。
     func start(listen: String = "127.0.0.1:7863", completion: ((String?) -> Void)? = nil) {
-        if running || starting {
+        if running {
             completion?(nil)
             return
         }
+        guard !starting, !stopping else { return }
         starting = true
         lastError = ""
         let dir = dataDir.path
@@ -57,8 +63,8 @@ final class GatewayController: ObservableObject {
             let err = GatewayBridge.start(dataDir: dir, listen: listen, apiKey: "")
             await MainActor.run {
                 self.starting = false
-                if let err, !err.isEmpty { self.lastError = err }
                 self.refreshStatus()
+                if let err, !err.isEmpty { self.lastError = err }
                 completion?(err)
             }
         }
@@ -66,11 +72,18 @@ final class GatewayController: ObservableObject {
 
     /// 停止网关（异步，最多等 8 秒优雅停机）。
     func stop(completion: (() -> Void)? = nil) {
+        if let completion { stopWaiters.append(completion) }
+        guard !stopping else { return }
+        stopping = true
         Task.detached(priority: .userInitiated) {
-            GatewayBridge.stop()
+            let err = GatewayBridge.stop()
             await MainActor.run {
+                self.stopping = false
                 self.refreshStatus()
-                completion?()
+                if let err, !err.isEmpty { self.lastError = err }
+                let waiters = self.stopWaiters
+                self.stopWaiters.removeAll()
+                waiters.forEach { $0() }
             }
         }
     }
@@ -80,11 +93,11 @@ final class GatewayController: ObservableObject {
         let json = GatewayBridge.status()
         guard let data = json.data(using: .utf8),
               let st = try? JSONDecoder().decode(GatewayStatus.self, from: data) else { return }
-        running = st.running
-        addr = st.addr
-        version = st.version
-        apiKey = st.apiKey
-        if !st.error.isEmpty { lastError = st.error }
+        running = st.running ?? false
+        addr = st.addr ?? ""
+        version = st.version ?? ""
+        apiKey = st.apiKey ?? ""
+        lastError = st.error ?? ""
     }
 }
 
@@ -107,11 +120,12 @@ enum GatewayBridge {
         return msg
     }
 
-    /// 停止网关。
-    static func stop() {
-        if let p = WbStop() {
-            freeCString(p)
-        }
+    /// 停止网关；返回 nil 表示成功，否则为错误信息。
+    static func stop() -> String? {
+        guard let p = WbStop() else { return nil }
+        let msg = String(cString: p)
+        freeCString(p)
+        return msg
     }
 
     /// 状态快照 JSON。

@@ -62,7 +62,12 @@ enum ListenAddress {
                 s = s + ":7863"
                 portPart = "7863"
             } else if colons == 1 {
-                portPart = String(s[s.index(after: s.lastIndex(of: ":")!)...])
+                let colon = s.lastIndex(of: ":")!
+                portPart = String(s[s.index(after: colon)...])
+                // ":7863"（空主机）= 监听所有网卡，规范成 0.0.0.0:7863，避免绕过局域网安全确认
+                if s[s.startIndex..<colon].isEmpty {
+                    s = "0.0.0.0" + s
+                }
             } else {
                 return .failure(.badFormat("IPv6 地址请用方括号，例如 [::]:7863"))
             }
@@ -75,6 +80,25 @@ enum ListenAddress {
             return .failure(.badFormat("含空白字符"))
         }
         return .success(s)
+    }
+
+    /// 是否是监听所有网卡的地址（0.0.0.0、[::]、空主机 ":7863" 或只写端口）。
+    static func isWildcard(_ input: String) -> Bool {
+        var s = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for prefix in ["http://", "https://"] where s.hasPrefix(prefix) {
+            s = String(s.dropFirst(prefix.count))
+            break
+        }
+        if let slash = s.firstIndex(of: "/") {
+            s = String(s[..<slash])
+        }
+        if s.hasPrefix("[") {
+            guard let close = s.firstIndex(of: "]") else { return false }
+            let host = String(s[s.index(after: s.startIndex)..<close])
+            return host == "::" || host == "0:0:0:0:0:0:0:0"
+        }
+        let host = s.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).first.map { String($0) } ?? ""
+        return host.isEmpty || host == "0.0.0.0"
     }
 
     /// 生成强随机 api_key：sk- 加 24 字节随机数（hex 48 字符）

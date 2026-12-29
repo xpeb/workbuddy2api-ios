@@ -193,7 +193,7 @@ struct SettingsView: View {
     // MARK: - 派生状态
 
     private var isLANListen: Bool {
-        listen.trimmingCharacters(in: .whitespaces).hasPrefix("0.0.0.0")
+        ListenAddress.isWildcard(listen)
     }
 
     private var gatewayState: (text: String, color: Color) {
@@ -214,14 +214,27 @@ struct SettingsView: View {
 
     /// 开启局域网前确认网关有 api_key：为空时自动配一把强随机 key（避免局域网裸奔）。
     private func ensureAPIKeyBeforeLAN() async {
-        guard gateway.running, let client = GatewayConfigClient(baseURL: settings.baseURL) else { return }
+        if gateway.running, let client = GatewayConfigClient(baseURL: settings.baseURL) {
+            do {
+                let current = try await client.readAPIKey(currentKey: settings.apiKey)
+                if current.isEmpty {
+                    let generated = ListenAddress.generateAPIKey()
+                    try await client.setAPIKey(currentKey: settings.apiKey, newKey: generated)
+                    adopt(generated)
+                    NotificationCenter.default.post(name: .wb2apiKeyDidChange, object: nil)
+                    statusMessage = "已自动为网关生成 api_key（局域网访问必须鉴权）"
+                }
+            } catch {
+                alertMessage = "检查网关鉴权失败：\(error.localizedDescription)"
+            }
+            return
+        }
+        // 网关未运行：直接检查/补写沙盒 config.json，别让局域网在无鉴权状态下暴露
         do {
-            let current = try await client.readAPIKey(currentKey: settings.apiKey)
-            if current.isEmpty {
+            if let current = LocalGatewayConfig.readAPIKey(dataDir: gateway.dataDir), current.isEmpty {
                 let generated = ListenAddress.generateAPIKey()
-                try await client.setAPIKey(currentKey: settings.apiKey, newKey: generated)
+                try LocalGatewayConfig.setAPIKey(generated, dataDir: gateway.dataDir)
                 adopt(generated)
-                NotificationCenter.default.post(name: .wb2apiKeyDidChange, object: nil)
                 statusMessage = "已自动为网关生成 api_key（局域网访问必须鉴权）"
             }
         } catch {
@@ -236,10 +249,11 @@ struct SettingsView: View {
     }
 
     /// 把输入框里的 key 写到网关并保存到 App 设置。返回是否成功。
+    /// baseURL 为空时用当前设置的面板地址；「完成」时传入改之前的地址，避免同时改了地址打到新地址。
     @discardableResult
-    private func applyKey() async -> Bool {
+    private func applyKey(baseURL: URL? = nil) async -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let client = GatewayConfigClient(baseURL: settings.baseURL) else {
+        guard let client = GatewayConfigClient(baseURL: baseURL ?? settings.baseURL) else {
             alertMessage = GatewayConfigError.badURL.localizedDescription
             return false
         }
@@ -314,27 +328,40 @@ struct SettingsView: View {
     private func finish() {
         guard let validListen = validatedListen() else { return }
         let listenChanged = validListen != settings.listenAddr
-
-        // 密钥如果与网关不一致，先应用到网关再保存（避免面板 401）
         let keyTrimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        let keyChanged = gateway.running && keyTrimmed != settings.apiKey
+        let keyChanged = keyTrimmed != settings.apiKey
+        let newServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previousBase = settings.baseURL
 
-        settings.serverURL = server.trimmingCharacters(in: .whitespacesAndNewlines)
-        settings.listenAddr = validListen
+        if keyChanged && gateway.running {
+            // 用改之前的面板地址把密钥写进网关：同时改了地址时不能拿旧 key 打新地址。
+            // 成功后再统一保存 serverURL / listenAddr，失败则整页不落盘。
+            Task { @MainActor in
+                let ok = await applyKey(baseURL: previousBase)
+                guard ok else { return }
+                settings.serverURL = newServer
+                settings.listenAddr = validListen
+                restartIfNeeded(listenChanged: listenChanged)
+                dismiss()
+            }
+            return
+        }
 
         if keyChanged {
-            Task { @MainActor in
-                let ok = await applyKey()
-                if ok {
-                    restartIfNeeded(listenChanged: listenChanged)
-                    dismiss()
-                }
+            // 网关没在运行：直接写沙盒里的 config.json，下次启动生效
+            do {
+                try LocalGatewayConfig.setAPIKey(keyTrimmed, dataDir: gateway.dataDir)
+            } catch {
+                alertMessage = "写入网关配置失败：\(error.localizedDescription)"
+                return
             }
-        } else {
-            settings.apiKey = keyTrimmed
-            restartIfNeeded(listenChanged: listenChanged)
-            dismiss()
         }
+
+        settings.serverURL = newServer
+        settings.listenAddr = validListen
+        settings.apiKey = keyTrimmed
+        restartIfNeeded(listenChanged: listenChanged)
+        dismiss()
     }
 
     private func restartIfNeeded(listenChanged: Bool) {

@@ -10,6 +10,11 @@ on:
       - '.github/workflows/ios.yml'
   workflow_dispatch:
 
+# 同一分支只保留最新一次构建：新推送会取消还在跑的旧构建
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: 编译未签名 IPA（内嵌 Go 网关）
@@ -21,6 +26,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: npm
+          cache-dependency-path: gateway/web/package-lock.json
 
       - uses: actions/setup-go@v5
         with:
@@ -31,6 +38,7 @@ jobs:
         working-directory: gateway/web
         run: |
           npm ci --no-audit --no-fund
+          npx tsc -b
           npx vite build
           ls ../internal/panel/dist | head
 
@@ -41,11 +49,18 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           CC=$(xcrun --sdk iphoneos -f clang)
           export GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC
-          export CGO_CFLAGS="-isysroot $SDK -miphoneos-version-min=15.0 -arch arm64"
-          export CGO_LDFLAGS="-isysroot $SDK -miphoneos-version-min=15.0 -arch arm64"
+          export CGO_CFLAGS="-isysroot $SDK -miphoneos-version-min=17.0 -arch arm64"
+          export CGO_LDFLAGS="-isysroot $SDK -miphoneos-version-min=17.0 -arch arm64"
           go build -tags carchive -buildmode=c-archive -trimpath -ldflags "-s -w -buildid=" -gcflags "all=-dwarf=false" -o ../WorkBuddy2API/GoLib/libwb2api.a ./cmd/server
           ls -lh ../WorkBuddy2API/GoLib/libwb2api.a ../WorkBuddy2API/GoLib/libwb2api.h
           grep -E "WbStart|WbStop|WbStatus" ../WorkBuddy2API/GoLib/libwb2api.h
+
+      - name: 读取内核版本
+        id: kernel
+        run: |
+          VER=$(grep -m1 'const appVersion =' gateway/cmd/server/main.go | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "app=${VER:-0.0.0}" >> "$GITHUB_OUTPUT"
+          echo "内核版本：${VER:-0.0.0}"
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
@@ -70,6 +85,7 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build \
+            MARKETING_VERSION="${{ steps.kernel.outputs.app }}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \

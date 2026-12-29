@@ -22,7 +22,6 @@ struct WorkBuddy2APIApp: App {
                 .environmentObject(settings)
                 .environmentObject(keepAlive)
                 .environmentObject(gateway)
-                .preferredColorScheme(nil)
         }
     }
 }

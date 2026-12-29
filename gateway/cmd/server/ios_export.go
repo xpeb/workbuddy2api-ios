@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -46,6 +47,9 @@ var (
 	// iosStopping 停机进行中：此时 iosCancel 已调用但运行协程还没退出，
 	// 用来挡住并发 WbStart（否则会误报「已在运行」后又把状态清掉）。
 	iosStopping bool
+	// iosStarting 启动进行中：耗时准备（读配置、占端口、探测更新）在锁外做，
+	// 期间 WbStatus 仍能立刻返回，不会把 App 主线程卡住。
+	iosStarting bool
 )
 
 // WbStart 启动网关。
@@ -96,18 +100,40 @@ func WbFree(p unsafe.Pointer) {
 }
 
 // iosStart 在 dataDir 里准备配置与目录后启动网关，监听就绪才返回。
+//
+// 耗时操作（读配置、占端口、更新探测）都在锁外做：WbStatus 只需要短暂的锁，
+// 不会因为启动过程把调用方（App 主线程）卡住。启动中重复调用会被拒绝。
 func iosStart(dataDir, listen, apiKey string) error {
 	iosMu.Lock()
-	defer iosMu.Unlock()
 	if iosStopping {
+		iosMu.Unlock()
 		return fmt.Errorf("网关正在停止，请稍后再启动")
 	}
+	if iosStarting {
+		iosMu.Unlock()
+		return fmt.Errorf("网关正在启动，请稍后再试")
+	}
 	if iosCancel != nil {
-		return fmt.Errorf("网关已在运行：%s", iosAddr)
+		addr := iosAddr
+		iosMu.Unlock()
+		return fmt.Errorf("网关已在运行：%s", addr)
 	}
 	if dataDir == "" {
+		iosMu.Unlock()
 		return fmt.Errorf("数据目录不能为空")
 	}
+	iosStarting = true
+	iosMu.Unlock()
+
+	started := false
+	defer func() {
+		if !started {
+			iosMu.Lock()
+			iosStarting = false
+			iosMu.Unlock()
+		}
+	}()
+
 	if listen == "" {
 		listen = "127.0.0.1:7863"
 	}
@@ -118,11 +144,18 @@ func iosStart(dataDir, listen, apiKey string) error {
 		return fmt.Errorf("创建 data 目录失败：%w", err)
 	}
 
-	// 日志：写到数据目录 gateway.log，便于排查。
+	// 日志：写到数据目录 gateway.log（启动时超过 5 MiB 先轮转一次）。
+	// os.Stderr 也要指向该文件：run() 里会把 log 输出重设为 os.Stderr + 面板日志缓冲，
+	// 两处都指到文件，日志才会留在 gateway.log。
 	if iosLogFile == nil {
-		if f, err := os.OpenFile(filepath.Join(dataDir, "gateway.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		logPath := filepath.Join(dataDir, "gateway.log")
+		if st, err := os.Stat(logPath); err == nil && st.Size() > 5<<20 {
+			_ = os.Rename(logPath, logPath+".1")
+		}
+		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 			iosLogFile = f
 			os.Stderr = f
+			log.SetOutput(f)
 		}
 	}
 
@@ -150,6 +183,7 @@ func iosStart(dataDir, listen, apiKey string) error {
 	// 沙盒内一键更新不可用（没有可 exec 的新可执行文件），关掉更新检查以免面板提示。
 	cfg.Panel.UpdateCheck = false
 	// 把解析后的沙盒绝对路径与监听地址写回 config.json：面板「配置」页与下次启动看到的是同一份。
+	// 监听地址以 App 设置页为准（启动时传入），面板配置页改的 listen 会在下次启动被覆盖。
 	persistSandboxConfig(cfgPath, dataDir, listen)
 
 	debuglog.Set(cfg.Debug)
@@ -160,25 +194,40 @@ func iosStart(dataDir, listen, apiKey string) error {
 		return fmt.Errorf("监听失败：%w", err)
 	}
 
+	upd := selfupdate.Launch(filepath.Dir(cfg.StateFile), appVersion)
+	up := upstream.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	iosMu.Lock()
 	iosDataDir = dataDir
 	iosAddr = cfg.Listen
 	iosAPIKey = cfg.APIKey
 	iosStarted = time.Now()
 	iosErr = ""
 	iosStopping = false
-	ctx, cancel := context.WithCancel(context.Background())
+	iosStarting = false
 	iosCancel = cancel
-	done := make(chan struct{})
 	iosDone = done
+	iosMu.Unlock()
+	started = true
 
-	upd := selfupdate.Launch(filepath.Dir(cfg.StateFile), appVersion)
-	up := upstream.New()
 	go func() {
 		defer close(done)
-		if _, rerr := run(ctx, cfg, cfgPath, upd, up, ln); rerr != nil {
-			iosMu.Lock()
+		_, rerr := run(ctx, cfg, cfgPath, upd, up, ln)
+		iosMu.Lock()
+		defer iosMu.Unlock()
+		if rerr != nil {
 			iosErr = rerr.Error()
-			iosMu.Unlock()
+			// run 提前返回时监听可能还没被 srv.Shutdown 关闭，补一刀释放端口。
+			_ = ln.Close()
+		}
+		// 运行协程退出（正常停机或运行出错）：清掉运行态，允许再次 WbStart。
+		if iosDone == done {
+			iosCancel = nil
+			iosDone = nil
+			iosAddr = ""
+			iosStopping = false
 		}
 	}()
 	return nil
@@ -188,7 +237,11 @@ func iosStop() error {
 	iosMu.Lock()
 	cancel, done := iosCancel, iosDone
 	if cancel == nil {
+		starting := iosStarting
 		iosMu.Unlock()
+		if starting {
+			return fmt.Errorf("网关正在启动，请稍后再停止")
+		}
 		return nil
 	}
 	iosStopping = true
@@ -197,11 +250,17 @@ func iosStop() error {
 	select {
 	case <-done:
 	case <-time.After(8 * time.Second):
+		iosMu.Lock()
+		iosStopping = false
+		iosMu.Unlock()
+		return fmt.Errorf("停止超时（8 秒），网关仍在收尾")
 	}
 	iosMu.Lock()
-	iosCancel = nil
-	iosDone = nil
-	iosAddr = ""
+	if iosDone == done {
+		iosCancel = nil
+		iosDone = nil
+		iosAddr = ""
+	}
 	iosStopping = false
 	iosMu.Unlock()
 	return nil
@@ -227,24 +286,60 @@ func persistSandboxConfig(cfgPath, dataDir, listen string) {
 }
 
 // iosStatusJSON 状态快照：Swift 侧解码用。
+// 锁内只拷贝字段；读 config.json 取实时 api_key 放在锁外，避免持锁做文件 I/O。
 func iosStatusJSON() string {
 	iosMu.Lock()
-	defer iosMu.Unlock()
+	stopping := iosStopping
+	starting := iosStarting
+	addr := iosAddr
+	dataDir := iosDataDir
+	apiKey := iosAPIKey
+	errMsg := iosErr
+	running := iosCancel != nil && !iosStopping
+	uptime := 0
+	if iosCancel != nil {
+		uptime = int(time.Since(iosStarted).Seconds())
+	}
+	iosMu.Unlock()
+
+	// api_key 以 config.json 为准：面板/设置页会热改它，启动时记下的 iosAPIKey 可能已过期。
+	if dataDir != "" {
+		if live, ok := readAPIKey(dataDir); ok {
+			apiKey = live
+		}
+	}
+
 	st := map[string]any{
-		"running":  iosCancel != nil && !iosStopping,
-		"stopping": iosStopping,
-		"addr":     iosAddr,
-		"data_dir": iosDataDir,
-		"api_key":  iosAPIKey,
-		"error":    iosErr,
+		"running":  running,
+		"starting": starting,
+		"stopping": stopping,
+		"addr":     addr,
+		"data_dir": dataDir,
+		"api_key":  apiKey,
+		"error":    errMsg,
 		"version":  appVersion,
 	}
-	if iosCancel != nil {
-		st["uptime"] = int(time.Since(iosStarted).Seconds())
+	if uptime > 0 {
+		st["uptime"] = uptime
 	}
 	b, err := json.Marshal(st)
 	if err != nil {
 		return `{"running":false}`
 	}
 	return string(b)
+}
+
+// readAPIKey 读 dataDir/config.json 里当前的 api_key（面板热改后会落盘）。
+func readAPIKey(dataDir string) (string, bool) {
+	raw, err := os.ReadFile(filepath.Join(dataDir, "config.json"))
+	if err != nil {
+		return "", false
+	}
+	var m struct {
+		APIKey string `json:"api_key"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return "", false
+	}
+	return m.APIKey, true
 }

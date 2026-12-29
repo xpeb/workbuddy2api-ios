@@ -89,6 +89,31 @@ struct GatewayConfigClient {
     }
 }
 
+/// 网关未运行时直接读写沙盒里的 config.json（只动 api_key 一个键，其余原样保留）。
+enum LocalGatewayConfig {
+    private static func fileURL(in dataDir: URL) -> URL {
+        dataDir.appendingPathComponent("config.json")
+    }
+
+    /// 读当前 api_key；文件不存在或解析失败返回 nil（空字符串表示未开启鉴权）。
+    static func readAPIKey(dataDir: URL) -> String? {
+        guard let data = try? Data(contentsOf: fileURL(in: dataDir)),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj["api_key"] as? String ?? ""
+    }
+
+    static func setAPIKey(_ key: String, dataDir: URL) throws {
+        let file = fileURL(in: dataDir)
+        let data = try Data(contentsOf: file)
+        guard var obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw GatewayConfigError.missingConfig
+        }
+        obj["api_key"] = key
+        let out = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
+        try out.write(to: file, options: .atomic)
+    }
+}
+
 extension Notification.Name {
     /// 管理员密钥被修改后通知 RootView 重新加载面板（旧的 KeyGate 弹窗一并清掉）。
     static let wb2apiKeyDidChange = Notification.Name("wb2api.keyDidChange")
