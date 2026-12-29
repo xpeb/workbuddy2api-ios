@@ -94,7 +94,7 @@ struct SettingsView: View {
                         key = ListenAddress.generateAPIKey()
                     }
                     Button(applyingKey ? "正在写入网关…" : "应用密钥到网关并保存") {
-                        applyKey()
+                        Task { @MainActor in await applyKey() }
                     }
                     .disabled(applyingKey || !gateway.running)
                     Button("从网关重新读取当前 api_key") {
