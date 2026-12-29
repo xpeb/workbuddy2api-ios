@@ -14,7 +14,6 @@
 
 import AVFoundation
 import Foundation
-import UIKit
 
 @MainActor
 final class AudioKeepAlive: NSObject, ObservableObject {

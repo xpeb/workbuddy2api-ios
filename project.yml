@@ -48,6 +48,7 @@ targets:
         STRIP_INSTALLED_PRODUCT: YES
         DEAD_CODE_STRIPPING: YES
         SWIFT_OPTIMIZATION_LEVEL: "-Osize"
+        SWIFT_COMPILATION_MODE: wholemodule
     info:
       path: WorkBuddy2API/Info.plist
       properties:

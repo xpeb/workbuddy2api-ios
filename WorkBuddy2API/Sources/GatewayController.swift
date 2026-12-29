@@ -12,18 +12,14 @@ import Foundation
 
 /// WbStatus 返回的 JSON 快照
 struct GatewayStatus: Decodable {
-    var running: Bool = false
-    var stopping: Bool = false
-    var addr: String = ""
-    var dataDir: String = ""
-    var apiKey: String = ""
-    var error: String = ""
-    var version: String = ""
-    var uptime: Int = 0
+    var running = false
+    var addr = ""
+    var apiKey = ""
+    var error = ""
+    var version = ""
 
     enum CodingKeys: String, CodingKey {
-        case running, stopping, addr, error, version, uptime
-        case dataDir = "data_dir"
+        case running, addr, error, version
         case apiKey = "api_key"
     }
 }
