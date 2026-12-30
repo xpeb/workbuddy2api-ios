@@ -32,7 +32,7 @@ final class GatewayController: ObservableObject {
     /// 是否运行中
     @Published private(set) var running = false
     @Published private(set) var starting = false
-    @Published private(set) var stopping = false
+    private(set) var stopping = false
     @Published private(set) var addr = ""
     @Published private(set) var version = ""
     @Published private(set) var apiKey = ""
@@ -60,7 +60,7 @@ final class GatewayController: ObservableObject {
         lastError = ""
         let dir = dataDir.path
         Task.detached(priority: .userInitiated) {
-            let err = GatewayBridge.start(dataDir: dir, listen: listen, apiKey: "")
+            let err = GatewayBridge.start(dataDir: dir, listen: listen)
             await MainActor.run {
                 self.starting = false
                 self.refreshStatus()
@@ -103,11 +103,12 @@ final class GatewayController: ObservableObject {
 
 /// 对 Go 侧 C 接口的薄封装（全部是阻塞调用，调用方负责放到后台线程）。
 enum GatewayBridge {
-    /// 启动网关；返回 nil 表示成功，否则为错误信息。
-    static func start(dataDir: String, listen: String, apiKey: String) -> String? {
+    /// 启动网关；返回 nil 表示成功，否则为错误信息。api_key 传空 = 用 config.json 里的。
+    static func start(dataDir: String, listen: String) -> String? {
         let p: UnsafeMutablePointer<CChar>? = dataDir.withCString { d in
             listen.withCString { a in
-                apiKey.withCString { k in
+                // Go 侧 C.GoString 不能收 NULL：传空串（= 用 config.json 里的 api_key）
+                "".withCString { k in
                     WbStart(UnsafeMutablePointer(mutating: d),
                             UnsafeMutablePointer(mutating: a),
                             UnsafeMutablePointer(mutating: k))

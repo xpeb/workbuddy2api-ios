@@ -41,7 +41,6 @@ var (
 	iosAddr    string
 	iosDataDir string
 	iosAPIKey  string
-	iosStarted time.Time
 	iosErr     string
 	iosLogFile *os.File
 	// iosStopping 停机进行中：此时 iosCancel 已调用但运行协程还没退出，
@@ -203,7 +202,6 @@ func iosStart(dataDir, listen, apiKey string) error {
 	iosDataDir = dataDir
 	iosAddr = cfg.Listen
 	iosAPIKey = cfg.APIKey
-	iosStarted = time.Now()
 	iosErr = ""
 	iosStopping = false
 	iosStarting = false
@@ -285,21 +283,15 @@ func persistSandboxConfig(cfgPath, dataDir, listen string) {
 	}
 }
 
-// iosStatusJSON 状态快照：Swift 侧解码用。
+// iosStatusJSON 状态快照：Swift 侧 GatewayStatus 只解码这几个字段。
 // 锁内只拷贝字段；读 config.json 取实时 api_key 放在锁外，避免持锁做文件 I/O。
 func iosStatusJSON() string {
 	iosMu.Lock()
-	stopping := iosStopping
-	starting := iosStarting
 	addr := iosAddr
 	dataDir := iosDataDir
 	apiKey := iosAPIKey
 	errMsg := iosErr
 	running := iosCancel != nil && !iosStopping
-	uptime := 0
-	if iosCancel != nil {
-		uptime = int(time.Since(iosStarted).Seconds())
-	}
 	iosMu.Unlock()
 
 	// api_key 以 config.json 为准：面板/设置页会热改它，启动时记下的 iosAPIKey 可能已过期。
@@ -309,20 +301,13 @@ func iosStatusJSON() string {
 		}
 	}
 
-	st := map[string]any{
-		"running":  running,
-		"starting": starting,
-		"stopping": stopping,
-		"addr":     addr,
-		"data_dir": dataDir,
-		"api_key":  apiKey,
-		"error":    errMsg,
-		"version":  appVersion,
-	}
-	if uptime > 0 {
-		st["uptime"] = uptime
-	}
-	b, err := json.Marshal(st)
+	b, err := json.Marshal(map[string]any{
+		"running": running,
+		"addr":    addr,
+		"api_key": apiKey,
+		"error":   errMsg,
+		"version": appVersion,
+	})
 	if err != nil {
 		return `{"running":false}`
 	}

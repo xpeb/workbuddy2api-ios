@@ -92,9 +92,7 @@ enum Keychain {
         if SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess {
             SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
         } else {
-            var add = query
-            add.merge(attrs) { _, new in new }
-            SecItemAdd(add as CFDictionary, nil)
+            SecItemAdd(query.merging(attrs) { _, new in new } as CFDictionary, nil)
         }
     }
 
@@ -111,5 +109,4 @@ enum Keychain {
               let data = out as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
-
 }

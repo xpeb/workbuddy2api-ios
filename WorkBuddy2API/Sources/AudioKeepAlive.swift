@@ -128,16 +128,16 @@ final class AudioKeepAlive: NSObject, ObservableObject {
         func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
         func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
 
-        data.append(contentsOf: Array("RIFF".utf8)); u32(36 + dataSize)
-        data.append(contentsOf: Array("WAVE".utf8))
-        data.append(contentsOf: Array("fmt ".utf8)); u32(16)
+        data.append(contentsOf: "RIFF".utf8); u32(36 + dataSize)
+        data.append(contentsOf: "WAVE".utf8)
+        data.append(contentsOf: "fmt ".utf8); u32(16)
         u16(1)                                  // PCM
         u16(channels)
         u32(sampleRate)
         u32(sampleRate * UInt32(channels) * UInt32(bits / 8))  // byte rate
         u16(channels * bits / 8)                // block align
         u16(bits)
-        data.append(contentsOf: Array("data".utf8)); u32(dataSize)
+        data.append(contentsOf: "data".utf8); u32(dataSize)
         data.append(Data(count: Int(dataSize))) // 全 0 = 静音
 
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("wb2api-silence.wav")

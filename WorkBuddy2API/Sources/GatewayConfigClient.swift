@@ -69,9 +69,7 @@ struct GatewayConfigClient {
     }
 
     /// 修改 api_key 并立即生效（写回 config.json + 热更新鉴权快照）。
-    /// 返回是否设置了重启项（改 api_key 本身不需要重启）。
-    @discardableResult
-    func setAPIKey(currentKey: String, newKey: String) async throws -> [String] {
+    func setAPIKey(currentKey: String, newKey: String) async throws {
         // 1) 先拉全量配置
         let data = try await request(endpoint("config"), method: "GET", key: currentKey)
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -81,11 +79,7 @@ struct GatewayConfigClient {
         // 2) 改 api_key，回传完整配置（后端按 schema 深合并，保留未知键）
         cfg["api_key"] = newKey
         let body = try JSONSerialization.data(withJSONObject: cfg, options: [])
-        let out = try await request(endpoint("config"), method: "POST", key: currentKey, body: body)
-        if let res = try? JSONSerialization.jsonObject(with: out) as? [String: Any] {
-            return (res["restart_required"] as? [String]) ?? []
-        }
-        return []
+        _ = try await request(endpoint("config"), method: "POST", key: currentKey, body: body)
     }
 }
 

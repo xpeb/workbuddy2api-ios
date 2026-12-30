@@ -71,6 +71,16 @@ rm -rf "$GW/internal/upstream/testdata" \
        "$GW/third_party/req/internal/testdata" \
        "$GW/third_party/req/internal/tests"
 
+# clienthello 下只保留被 go:embed 引用的样本（其余是上游测试/参考数据，不参与编译，~600KB）
+KEEP_EMBED="$(find "$GW" -name '*.go' ! -name '*_test.go' -exec grep -hoE '//go:embed[[:space:]]+clienthello/[A-Za-z0-9._*-]+' {} + | awk '{print $2}' | sort -u || true)"
+if [ -n "$KEEP_EMBED" ] && ! printf '%s\n' "$KEEP_EMBED" | grep -q '[*?]' && [ -d "$GW/internal/upstream/clienthello" ]; then
+  for f in "$GW"/internal/upstream/clienthello/*; do
+    [ -f "$f" ] || continue
+    rel="clienthello/$(basename "$f")"
+    printf '%s\n' "$KEEP_EMBED" | grep -qxF "$rel" || rm -f "$f"
+  done
+fi
+
 # 确保 go:embed all:dist 的目录存在（前端构建产物由 CI 现编）
 mkdir -p "$GW/internal/panel/dist"
 touch "$GW/internal/panel/dist/.gitkeep"
@@ -94,7 +104,7 @@ else
 上游 ref（本次同步输入）: $REF
 网关 appVersion: $APPVER
 同步时间（UTC）: $(date -u +%Y-%m-%dT%H:%M:%SZ)
-说明: gateway/ 是该仓库的精简源码快照（cmd/server、internal/、third_party/、web/ 源码、docs/CHANGELOG.md、go.mod/go.sum、changelog.go；已剔除 *_test.go、前端测试文件、测试数据目录与其它 cmd 工具）。
+说明: gateway/ 是该仓库的精简源码快照（cmd/server、internal/、third_party/、web/ 源码、docs/CHANGELOG.md、go.mod/go.sum、changelog.go；已剔除 *_test.go、前端测试文件、测试数据目录、未被 go:embed 引用的 clienthello 样本与其它 cmd 工具）。
 本地对上游唯一的改动: 新增 cmd/server/ios_export.go（c-archive 入口，导出 WbStart/WbStop/WbStatus/WbVersion/WbFree）。
 同步上游请运行 scripts/sync-gateway.sh [ref]（或在 GitHub Actions 手动运行 sync-gateway 工作流），脚本会自动保留 ios_export.go。
 EOF

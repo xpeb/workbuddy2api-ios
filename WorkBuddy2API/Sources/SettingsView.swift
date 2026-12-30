@@ -214,32 +214,30 @@ struct SettingsView: View {
 
     /// 开启局域网前确认网关有 api_key：为空时自动配一把强随机 key（避免局域网裸奔）。
     private func ensureAPIKeyBeforeLAN() async {
-        if gateway.running, let client = GatewayConfigClient(baseURL: settings.baseURL) {
-            do {
-                let current = try await client.readAPIKey(currentKey: settings.apiKey)
-                if current.isEmpty {
+        do {
+            if gateway.running, let client = GatewayConfigClient(baseURL: settings.baseURL) {
+                if try await client.readAPIKey(currentKey: settings.apiKey).isEmpty {
                     let generated = ListenAddress.generateAPIKey()
                     try await client.setAPIKey(currentKey: settings.apiKey, newKey: generated)
-                    adopt(generated)
-                    NotificationCenter.default.post(name: .wb2apiKeyDidChange, object: nil)
-                    statusMessage = "已自动为网关生成 api_key（局域网访问必须鉴权）"
+                    adoptGeneratedKey(generated)
                 }
-            } catch {
-                alertMessage = "检查网关鉴权失败：\(error.localizedDescription)"
+                return
             }
-            return
-        }
-        // 网关未运行：直接检查/补写沙盒 config.json，别让局域网在无鉴权状态下暴露
-        do {
-            if let current = LocalGatewayConfig.readAPIKey(dataDir: gateway.dataDir), current.isEmpty {
+            // 网关未运行：直接检查/补写沙盒 config.json，别让局域网在无鉴权状态下暴露
+            if LocalGatewayConfig.readAPIKey(dataDir: gateway.dataDir) == "" {
                 let generated = ListenAddress.generateAPIKey()
                 try LocalGatewayConfig.setAPIKey(generated, dataDir: gateway.dataDir)
-                adopt(generated)
-                statusMessage = "已自动为网关生成 api_key（局域网访问必须鉴权）"
+                adoptGeneratedKey(generated)
             }
         } catch {
             alertMessage = "检查网关鉴权失败：\(error.localizedDescription)"
         }
+    }
+
+    private func adoptGeneratedKey(_ generated: String) {
+        adopt(generated)
+        NotificationCenter.default.post(name: .wb2apiKeyDidChange, object: nil)
+        statusMessage = "已自动为网关生成 api_key（局域网访问必须鉴权）"
     }
 
     private func syncKeyIfDifferent() async {
