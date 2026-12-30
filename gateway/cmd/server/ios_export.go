@@ -84,13 +84,6 @@ func WbStatus() *C.char {
 	return C.CString(iosStatusJSON())
 }
 
-// WbVersion 返回网关版本号（须用 WbFree 释放）。
-//
-//export WbVersion
-func WbVersion() *C.char {
-	return C.CString(appVersion)
-}
-
 // WbFree 释放本库返回的 C 字符串。
 //
 //export WbFree
